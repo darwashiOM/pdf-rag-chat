@@ -1,0 +1,121 @@
+[
+  {
+    "position": "start",
+    "question": "By what percentage have gonococcal infections increased since 2014?",
+    "expectFile": "cdc-gonorrhea-treatment-2020.pdf",
+    "expectPages": [1],
+    "mustAppearInSource": "increased 63% since 2014"
+  },
+  {
+    "position": "middle",
+    "question": "What alert values does GISP use to flag potential emerging resistance to ceftriaxone, cefixime and azithromycin?",
+    "expectFile": "cdc-gonorrhea-treatment-2020.pdf",
+    "expectPages": [2],
+    "mustAppearInSource": "≥2 μg/mL for azithromycin"
+  },
+  {
+    "position": "middle",
+    "question": "How much did the percentage of gonorrhea isolates with reduced azithromycin susceptibility change between 2013 and 2018?",
+    "expectFile": "cdc-gonorrhea-treatment-2020.pdf",
+    "expectPages": [3],
+    "mustAppearInSource": "from 0.6% in 2013 to 4.6% in 2018"
+  },
+  {
+    "position": "table",
+    "question": "What ceftriaxone dose is recommended for persons weighing 150 kg or more?",
+    "expectFile": "cdc-gonorrhea-treatment-2020.pdf",
+    "expectPages": [4],
+    "mustAppearInSource": "1 g of IM ceftriaxone"
+  },
+  {
+    "position": "back-matter",
+    "question": "Who is thanked in the acknowledgments of the CDC gonorrhea treatment update?",
+    "expectFile": "cdc-gonorrhea-treatment-2020.pdf",
+    "expectPages": [5],
+    "mustAppearInSource": "Gail A. Bolan"
+  },
+  {
+    "position": "end",
+    "question": "Which reference by Hosenfeld is a systematic review of repeat infection with chlamydia and gonorrhea among females?",
+    "expectFile": "cdc-gonorrhea-treatment-2020.pdf",
+    "expectPages": [6],
+    "mustAppearInSource": "Sex Transm Dis 2009;36:478"
+  },
+  {
+    "position": "start",
+    "question": "Who was the academic editor of the COVIT-TRIAL paper and when was it received?",
+    "expectFile": "vitamin-d-covid-trial.pdf",
+    "expectPages": [1],
+    "mustAppearInSource": "Suzanne C. Cannegieter"
+  },
+  {
+    "position": "back-matter",
+    "question": "Who funded the vitamin D COVID-19 trial and who supplied the vitamin D3?",
+    "expectFile": "vitamin-d-covid-trial.pdf",
+    "expectPages": [2],
+    "mustAppearInSource": "patronage department of Angers University Hospital"
+  },
+  {
+    "position": "middle",
+    "question": "Which immunoassay was used to measure serum 25(OH)D concentration?",
+    "expectFile": "vitamin-d-covid-trial.pdf",
+    "expectPages": [5],
+    "mustAppearInSource": "LIAISON XL"
+  },
+  {
+    "position": "middle",
+    "question": "How was hypercalcemia at day 7 defined in the vitamin D trial?",
+    "expectFile": "vitamin-d-covid-trial.pdf",
+    "expectPages": [6],
+    "mustAppearInSource": "serum calcium levels above 2.65 mmol/L"
+  },
+  {
+    "position": "table",
+    "question": "According to the baseline characteristics table, how many participants in each group were living at home?",
+    "expectFile": "vitamin-d-covid-trial.pdf",
+    "expectPages": [7],
+    "mustAppearInSource": "Living at home 131 (52) 64 (50) 67 (53)"
+  },
+  {
+    "position": "middle",
+    "question": "What serum 25(OH)D concentration was achieved at day 7 in the high-dose and standard-dose groups?",
+    "expectFile": "vitamin-d-covid-trial.pdf",
+    "expectPages": [10],
+    "mustAppearInSource": "150.5 (117.0 to 196.5)"
+  },
+  {
+    "position": "table",
+    "question": "In the table of protocol-specified adverse events, how many participants in each group had asthenia and how many had hypercalcemia?",
+    "expectFile": "vitamin-d-covid-trial.pdf",
+    "expectPages": [13],
+    "mustAppearInSource": "Asthenia 21 22"
+  },
+  {
+    "position": "end",
+    "question": "What did the randomized trial conducted in Brazil find about vitamin D3 and length of hospital stay?",
+    "expectFile": "vitamin-d-covid-trial.pdf",
+    "expectPages": [14],
+    "mustAppearInSource": "240 middle-aged participants"
+  },
+  {
+    "position": "end",
+    "question": "Above what 25(OH)D concentration is there concern about adverse effects?",
+    "expectFile": "vitamin-d-covid-trial.pdf",
+    "expectPages": [15],
+    "mustAppearInSource": "concentrations above 125 nmol/L"
+  },
+  {
+    "position": "back-matter",
+    "question": "Whose support is acknowledged in the acknowledgments of the vitamin D trial paper?",
+    "expectFile": "vitamin-d-covid-trial.pdf",
+    "expectPages": [16],
+    "mustAppearInSource": "central pharmacy of Angers University Hospital"
+  },
+  {
+    "position": "end",
+    "question": "Which reference by Pittas is about vitamin D supplementation and prevention of type 2 diabetes?",
+    "expectFile": "vitamin-d-covid-trial.pdf",
+    "expectPages": [18],
+    "mustAppearInSource": "N Engl J Med. 2019; 381:520"
+  }
+]

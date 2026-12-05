@@ -1,0 +1,113 @@
+[
+  {
+    "question": "What two vitamin D doses did the COVIT-TRIAL compare?",
+    "expectFile": "vitamin-d-covid-trial.pdf",
+    "expectPages": [2, 3, 5, 12, 15],
+    "mustInclude": ["400,000", "50,000"],
+    "answerable": true,
+    "strictPages": true,
+    "note": "these are the only pages that state both doses; a citation to any other page (p. 8 was seen once) fails the row"
+  },
+  {
+    "question": "What was the primary outcome of the COVIT-TRIAL, and what percentage of patients in each group died within 14 days?",
+    "expectFile": "vitamin-d-covid-trial.pdf",
+    "expectPages": [2, 10, 11],
+    "mustInclude": ["mortality", "6%", "11%"],
+    "answerable": true
+  },
+  {
+    "question": "How many participants were randomized in the COVIT-TRIAL?",
+    "expectFile": "vitamin-d-covid-trial.pdf",
+    "expectPages": [2, 3, 7, 8],
+    "mustInclude": ["260"],
+    "answerable": true,
+    "note": "trap: 1,207 screened, 260 eligible and allocated (130 per group), then 6 withdrew after randomization, leaving 254 in the intention-to-treat population. 260 is the count randomized; 254 alone is wrong here"
+  },
+  {
+    "question": "How many participants were in the intention-to-treat population of the COVIT-TRIAL?",
+    "expectFile": "vitamin-d-covid-trial.pdf",
+    "expectPages": [2, 8],
+    "mustInclude": ["254"],
+    "answerable": true,
+    "note": "same trap from the other side: 254, not 260 (eligible) or 253 (safety population)"
+  },
+  {
+    "question": "What was the median age of the participants in the vitamin D trial?",
+    "expectFile": "vitamin-d-covid-trial.pdf",
+    "expectPages": [2, 7, 9],
+    "mustInclude": ["88"],
+    "answerable": true
+  },
+  {
+    "question": "How many participants were in the safety population of the COVIT-TRIAL?",
+    "expectFile": "vitamin-d-covid-trial.pdf",
+    "expectPages": [9],
+    "mustInclude": ["253"],
+    "answerable": true,
+    "note": "trap: 253 sits next to 254 (intention-to-treat) and 260 (eligible). Known miss: the sentence starts on p. 8 and the number is on p. 9, in two different chunks, so the model refuses"
+  },
+  {
+    "question": "What dose of vitamin C did patients receive?",
+    "expectFile": "vitamin-d-covid-trial.pdf",
+    "expectPages": [],
+    "mustInclude": [],
+    "answerable": false,
+    "note": "vitamin C is never mentioned in the paper"
+  },
+  {
+    "question": "What vitamin D dose is recommended for children with COVID-19?",
+    "expectFile": "vitamin-d-covid-trial.pdf",
+    "expectPages": [],
+    "mustInclude": [],
+    "answerable": false,
+    "note": "near miss: on topic, but the paper only covers older adults and never mentions children"
+  },
+  {
+    "question": "What ceftriaxone dose does CDC recommend for uncomplicated gonorrhea?",
+    "expectFile": "cdc-gonorrhea-treatment-2020.pdf",
+    "expectPages": [1, 2, 3, 4],
+    "mustInclude": ["500 mg"],
+    "answerable": true
+  },
+  {
+    "question": "What should be added to gonorrhea treatment when chlamydial infection has not been excluded?",
+    "expectFile": "cdc-gonorrhea-treatment-2020.pdf",
+    "expectPages": [1, 3, 4],
+    "mustInclude": ["doxycycline", "100 mg"],
+    "answerable": true
+  },
+  {
+    "question": "What ceftriaxone dose did CDC recommend for gonorrhea in 2010?",
+    "expectFile": "cdc-gonorrhea-treatment-2020.pdf",
+    "expectPages": [1],
+    "mustInclude": ["250 mg"],
+    "answerable": true,
+    "note": "trap: the old 250 mg dose next to the current 500 mg and the 1 g doses"
+  },
+  {
+    "question": "What is the recommended treatment for syphilis?",
+    "expectFile": "cdc-gonorrhea-treatment-2020.pdf",
+    "expectPages": [],
+    "mustInclude": [],
+    "answerable": false,
+    "note": "syphilis is never mentioned in the report"
+  },
+  {
+    "question": "Thanks. Separately, what was the primary outcome of the vitamin D trial?",
+    "history": ["What ceftriaxone dose does CDC recommend for uncomplicated gonorrhea?"],
+    "expectFile": "vitamin-d-covid-trial.pdf",
+    "expectPages": [2, 3, 6, 10, 11],
+    "mustInclude": ["mortality"],
+    "answerable": true,
+    "note": "follow-up that changes topic: the previous question must not drag retrieval back to the CDC report"
+  },
+  {
+    "question": "And for people who weigh 150 kg or more?",
+    "history": ["What ceftriaxone dose does CDC recommend for uncomplicated gonorrhea?"],
+    "expectFile": "cdc-gonorrhea-treatment-2020.pdf",
+    "expectPages": [1, 3, 4],
+    "mustInclude": ["1 g"],
+    "answerable": true,
+    "note": "follow-up that only makes sense with the question before it"
+  }
+]
