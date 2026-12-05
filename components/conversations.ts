@@ -28,7 +28,7 @@
       ...document props
     />
   Chat calls onMessagesChange whenever the list settles (not mid-stream) and does no storage
-  of its own. Saving the same messages twice is a no-op, and an empty list is ignored.
+  of its own. Saving the same messages twice is a no-op, and a list with no answer in it is ignored.
 */
 
 import { useSyncExternalStore } from 'react'
@@ -182,7 +182,8 @@ function serialize(messages: ChatMessage[]): string {
         id: m.id,
         role: m.role,
         text: textOf(m),
-        sources: m.role === 'assistant' ? sourcesOf(m) : undefined,
+        // through toSource so the key order never differs from what a reload writes back
+        sources: m.role === 'assistant' ? sourcesOf(m).map(toSource).filter((s) => s !== null) : undefined,
       })),
     )
     if (raw.length <= MAX_STORED_CHARS || kept.length <= 2) return raw
@@ -329,6 +330,8 @@ function saveMessages(id: string, messages: ChatMessage[]) {
 
   // nothing empties a chat, so [] is a stale tab or a remount
   if (messages.length === 0) return
+  // a stopped or failed first question isn't a chat yet; saving it leaves a titled row that opens empty
+  if (!messages.some((m) => m.role === 'assistant' && textOf(m).trim() !== '')) return
   const key = MESSAGES_KEY + id
   const raw = serialize(messages)
   if (raw === read(key)) return

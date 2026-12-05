@@ -1,6 +1,6 @@
 'use client'
 
-import type { ReactNode } from 'react'
+import { useEffect, useState, type ReactNode } from 'react'
 import { isNotFound, splitCitations, stripCitations } from '@/lib/citations'
 import { NOT_FOUND, type Source } from '@/lib/types'
 import { NotFoundIcon } from './icons'
@@ -213,40 +213,17 @@ export default function AnswerText({ text, sources, streaming, isRemoved, isActi
             {cited.length === 1 ? 'Cited page' : 'Cited pages'}
           </h3>
           <ul className="flex flex-col gap-1.5">
-            {cited.map(({ source: s, claim }) => {
-              const removed = isRemoved(s)
-              const on = !removed && isActive(s)
-              return (
-                <li key={s.n}>
-                  <button
-                    type="button"
-                    disabled={removed}
-                    aria-current={on || undefined}
-                    onClick={() => onCite(s, claim)}
-                    title={`${s.filename}, page ${s.page}`}
-                    className={`grid w-full grid-cols-[26px_minmax(0,1fr)_auto] items-center gap-x-[11px] rounded-card border-[1.5px] pt-2 pr-3.5 pb-[9px] pl-[11px] text-left text-ui leading-[1.35] transition-colors duration-150 max-md:min-h-[60px] ${
-                      on
-                        ? 'border-highlight bg-highlight-wash'
-                        : 'border-transparent bg-canvas enabled:hover:bg-canvas-deep'
-                    }`}
-                  >
-                    <span
-                      className={`row-span-2 mt-px grid size-[26px] place-items-center self-start rounded-full text-micro font-bold ${
-                        on ? 'bg-highlight text-ink' : removed ? 'bg-surface text-ink-subtle' : 'bg-surface text-accent-strong'
-                      }`}
-                    >
-                      <span className="sr-only">Citation </span>
-                      {s.n}
-                    </span>
-                    <span className={`truncate font-semibold ${removed ? 'text-ink-subtle' : ''}`}>{s.filename}</span>
-                    <Pill tone="page">Page {s.page}</Pill>
-                    <span className={`col-span-2 mt-0.5 truncate ${removed ? 'text-ink-subtle' : 'text-ink-muted'}`}>
-                      {removed ? 'Document removed' : `“${s.snippet}”`}
-                    </span>
-                  </button>
-                </li>
-              )
-            })}
+            {cited.map(({ source, claim }) => (
+              <SourceCard
+                key={source.n}
+                source={source}
+                claim={claim}
+                removed={isRemoved(source)}
+                active={isActive(source)}
+                settled={!streaming}
+                onCite={onCite}
+              />
+            ))}
           </ul>
         </div>
       )}
@@ -274,11 +251,100 @@ function CitePill({
       title={removed ? `${where} (document removed)` : where}
       aria-label={`Citation ${source.n}, ${where}${removed ? ', document removed' : ''}`}
       // the ::after makes it a fair tap target without growing the line
-      className={`${citeClass(active && !removed)} mx-px align-[2px] after:absolute after:-inset-x-[3px] after:-inset-y-2.5 enabled:hover:-translate-y-px disabled:bg-canvas disabled:text-ink-subtle disabled:line-through md:after:-inset-y-1 ${
+      className={`${citeClass(active && !removed)} mx-px align-[2px] after:absolute after:-inset-x-[3px] after:-inset-y-2.5 max-md:mx-1 max-md:after:-inset-x-1 enabled:hover:-translate-y-px disabled:bg-canvas disabled:text-ink-subtle disabled:line-through md:after:-inset-y-1 ${
         active ? '' : 'enabled:hover:bg-accent-line'
       }`}
     >
       {source.n}
     </button>
+  )
+}
+
+// the sentence the viewer will highlight for a claim, so a card quotes the support and not the top of the chunk
+const quotes = new Map<string, Promise<string>>()
+
+function quoteFor(chunkId: string, claim: string): Promise<string> {
+  const key = `${chunkId}\n${claim}`
+  let quote = quotes.get(key)
+  if (!quote) {
+    quote = fetch('/api/highlight', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ chunkId, claim: claim.slice(0, 1000) }),
+    })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((body: { sentence?: unknown } | null) => (typeof body?.sentence === 'string' ? body.sentence.trim() : ''))
+      .catch(() => {
+        quotes.delete(key)
+        return ''
+      })
+    quotes.set(key, quote)
+  }
+  return quote
+}
+
+function SourceCard({
+  source: s,
+  claim,
+  removed,
+  active,
+  settled,
+  onCite,
+}: {
+  source: Source
+  claim: string
+  removed: boolean
+  active: boolean
+  // false while the answer is still being written and the claim keeps changing
+  settled: boolean
+  onCite: (source: Source, claim: string) => void
+}) {
+  const on = !removed && active
+  // chats saved before highlighting have no chunk id; they keep the stored snippet
+  const lookUp = settled && !removed && s.chunkId !== '' && claim !== ''
+  const [got, setGot] = useState<{ claim: string; quote: string } | null>(null)
+
+  useEffect(() => {
+    if (!lookUp) return
+    let live = true
+    void quoteFor(s.chunkId, claim).then((quote) => {
+      if (live) setGot({ claim, quote })
+    })
+    return () => {
+      live = false
+    }
+  }, [lookUp, s.chunkId, claim])
+
+  const ready = !lookUp || got?.claim === claim
+  const quote = (lookUp && got?.claim === claim && got.quote) || s.snippet
+
+  return (
+    <li>
+      <button
+        type="button"
+        disabled={removed}
+        aria-current={on || undefined}
+        onClick={() => onCite(s, claim)}
+        title={`${s.filename}, page ${s.page}`}
+        className={`grid w-full grid-cols-[26px_minmax(0,1fr)_auto] items-center gap-x-[11px] rounded-card border-[1.5px] pt-2 pr-3.5 pb-[9px] pl-[11px] text-left text-ui leading-[1.35] transition-colors duration-150 max-md:min-h-[60px] ${
+          on ? 'border-highlight bg-highlight-wash' : 'border-transparent bg-canvas enabled:hover:bg-canvas-deep'
+        }`}
+      >
+        <span
+          className={`row-span-2 mt-px grid size-[26px] place-items-center self-start rounded-full text-micro font-bold ${
+            on ? 'bg-highlight text-ink' : removed ? 'bg-surface text-ink-subtle' : 'bg-surface text-accent-strong'
+          }`}
+        >
+          <span className="sr-only">Citation </span>
+          {s.n}
+        </span>
+        <span className={`truncate font-semibold ${removed ? 'text-ink-subtle' : ''}`}>{s.filename}</span>
+        <Pill tone="page">Page {s.page}</Pill>
+        {/* one line always, so the swap from blank to quote never moves the thread */}
+        <span className={`col-span-2 mt-0.5 truncate ${removed ? 'text-ink-subtle' : 'text-ink-muted'}`}>
+          {removed ? 'Document removed' : ready ? `“${quote}”` : '\u00a0'}
+        </span>
+      </button>
+    </li>
   )
 }

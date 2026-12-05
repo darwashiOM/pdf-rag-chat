@@ -222,6 +222,8 @@ export default function DocumentPanel({ docs, loadError, refresh, onOpenDoc }: P
           : { id, name: file.name, file, phase: 'uploading', pct: 0 }
       })
       setItems((list) => [...added, ...list])
+      // an "Already in your list." from the last add has done its job
+      setNotes((m) => Object.fromEntries(Object.entries(m).filter(([, note]) => !note.startsWith('Already'))))
       // new rows go on top, so make sure that's what is showing
       listRef.current?.scrollTo({ top: 0 })
       const rejected = added.filter((it) => !it.file)

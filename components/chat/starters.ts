@@ -18,6 +18,9 @@ function isSource(v: unknown): v is Source {
   )
 }
 
+// a stored answer that opens with a stray label line ("Instruction: no") is a bad seed; ask live instead
+const LEAKED = /^\s*\w+:[^\n]{0,20}\n/
+
 function parse(body: unknown): StoredStarter[] {
   const list = (body as { starters?: unknown } | null)?.starters
   if (!Array.isArray(list)) return []
@@ -27,6 +30,7 @@ function parse(body: unknown): StoredStarter[] {
       typeof s.question === 'string' &&
       typeof s.answer === 'string' &&
       s.answer.trim() !== '' &&
+      !LEAKED.test(s.answer) &&
       Array.isArray(s.sources) &&
       s.sources.every(isSource),
   )

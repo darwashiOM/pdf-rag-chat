@@ -20,7 +20,7 @@ const PdfViewerInner = dynamic(() => import('./PdfViewerInner'), {
 const ZOOMS = [1, 1.5, 2, 3]
 
 // cite is set when a citation opened the viewer; without it the page opens plain
-export type ViewerTarget = { url: string; filename: string; page: number; cite?: Cite }
+export type ViewerTarget = { documentId: string; url: string; filename: string; page: number; cite?: Cite }
 
 type Props = {
   target: ViewerTarget
@@ -72,7 +72,10 @@ export default function PdfViewer({ target, modal, onClose, closeRef }: Props) {
   const why = !marked
     ? 'This answer cites this page.'
     : hl.fallback
-      ? 'This answer relies on the highlighted passage.'
+      ? hl.confidence === 'high'
+        ? // the sentence was found but has no saved position (figure or table text)
+          "The cited text couldn't be pinpointed on this page. The passage around it is highlighted."
+        : 'The highlighted passage is the closest match for this answer.'
       : hl.confidence === 'low'
         ? 'The highlighted sentence is the closest match for this answer.'
         : 'The highlighted sentence is what this answer relies on.'
@@ -183,7 +186,7 @@ export default function PdfViewer({ target, modal, onClose, closeRef }: Props) {
                 <IconButton label="Previous page" variant="round" disabled={atStart} onClick={() => goTo(current - 1)}>
                   <LeftIcon />
                 </IconButton>
-                <p aria-live="polite" className="min-w-[86px] text-center text-body font-semibold tabular-nums md:text-ui">
+                <p aria-live="polite" className="min-w-[86px] text-center whitespace-nowrap text-body font-semibold tabular-nums md:text-ui">
                   Page {current}
                   {numPages ? ` of ${numPages}` : ''}
                 </p>
@@ -199,7 +202,7 @@ export default function PdfViewer({ target, modal, onClose, closeRef }: Props) {
               className="ml-auto inline-flex h-12 min-w-12 shrink-0 items-center justify-center gap-[7px] rounded-full px-3.5 text-body font-semibold text-accent-strong transition-colors duration-150 hover:bg-warm-deep md:h-10 md:text-ui"
             >
               {/* the narrowest phones only have room for the icon */}
-              <span className={failed ? '' : 'max-[359px]:sr-only'}>Open original</span>
+              <span className={failed ? '' : 'max-[379px]:sr-only'}>Open original</span>
               <span className="sr-only">(opens in a new tab)</span>
               <OutIcon className="size-4" />
             </a>

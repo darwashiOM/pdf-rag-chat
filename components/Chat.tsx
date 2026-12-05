@@ -59,6 +59,8 @@ type Props = {
   onMessagesChange: (messages: ChatMessage[]) => void
   onNewChat: () => void
   docsLoaded: boolean
+  // set when the document list couldn't be fetched
+  loadError: string | null
   readyCount: number
   processingCount: number
   sampleNames: string[]
@@ -77,6 +79,7 @@ export default function Chat({
   onMessagesChange,
   onNewChat,
   docsLoaded,
+  loadError,
   readyCount,
   processingCount,
   sampleNames,
@@ -129,15 +132,24 @@ export default function Chat({
     el.scrollTop = el.scrollHeight
   }
 
-  // follow new tokens only while the reader is already at the bottom
+  // follow new text only while the reader is already at the bottom
   useEffect(() => {
     const el = scrollRef.current
-    if (el && stick.current) el.scrollTop = el.scrollHeight
+    if (!el || !stick.current) return
+    // but never push the question just asked off the top: a long answer should start on screen
+    const fresh = messages.length > initialMessages.length
+    const asked = fresh ? Array.from(el.querySelectorAll<HTMLElement>('[data-question]')).at(-1) : undefined
+    el.scrollTop = Math.min(el.scrollHeight, asked ? asked.offsetTop - 8 : Infinity)
+    // no scroll event fires if that didn't move anything, and "Latest" should still show for what's below
+    const raf = requestAnimationFrame(onScroll)
+    return () => cancelAnimationFrame(raf)
+    // initialMessages is fixed for the life of this chat
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [messages, status, error, revealing])
 
-  // the page stores it; mid-stream states aren't worth saving
+  // the page stores it; mid-stream states aren't worth saving, nor is a question still waiting on its answer
   useEffect(() => {
-    if (!busy && messages.length > 0) onMessagesChange(messages)
+    if (!busy && messages.at(-1)?.role === 'assistant') onMessagesChange(messages)
   }, [messages, busy, onMessagesChange])
 
   // leaving mid-answer (another chat, a new one): useChat stops the stream, this keeps what was written
@@ -219,16 +231,24 @@ export default function Chat({
     void regenerate()
   }
 
+  // nothing was written, so hand the question back instead of leaving it orphaned
+  function takeBack() {
+    const at = messages.findLastIndex((m) => m.role === 'user')
+    if (at < 0 || messages.slice(at + 1).some((m) => textOf(m).trim() !== '')) return
+    if (!input.trim()) setInput(textOf(messages[at]))
+    setMessages(messages.slice(0, at))
+    inputRef.current?.focus()
+  }
+
   async function stopAnswer() {
     const unanswered = waiting
     await stop()
-    if (!unanswered) return
-    // nothing was written yet, so hand the question back instead of leaving it orphaned
-    const at = messages.findLastIndex((m) => m.role === 'user')
-    if (at < 0) return
-    setInput(textOf(messages[at]))
-    setMessages(messages.slice(0, at))
-    inputRef.current?.focus()
+    if (unanswered) takeBack()
+  }
+
+  function dismiss() {
+    clearError()
+    takeBack()
   }
 
   const srStatus = waiting
@@ -242,7 +262,20 @@ export default function Chat({
           : ''
 
   let hint: React.ReactNode = null
-  if (docsLoaded && !hasDocs) {
+  if (!docsLoaded && loadError) {
+    hint = (
+      <>
+        Your documents didn&apos;t load, so questions can&apos;t be sent yet.{' '}
+        <button
+          type="button"
+          onClick={onRefreshDocs}
+          className="font-semibold text-accent-strong underline underline-offset-4"
+        >
+          Try again
+        </button>
+      </>
+    )
+  } else if (docsLoaded && !hasDocs) {
     hint =
       processingCount > 0 ? (
         'Your documents are still being processed. You can ask once one is ready.'
@@ -285,6 +318,7 @@ export default function Chat({
             <div className="w-full max-w-[640px] px-4 pt-4 pb-6 md:px-[30px] md:pt-0 md:pb-[30px]">
               <EmptyState
                 docsLoaded={docsLoaded}
+                loadError={loadError}
                 readyCount={readyCount}
                 processingCount={processingCount}
                 sampleNames={sampleNames}
@@ -298,7 +332,7 @@ export default function Chat({
               {messages.map((message, i) => {
                 if (message.role === 'user') {
                   return (
-                    <li key={message.id} className="flex justify-end">
+                    <li key={message.id} data-question className="flex justify-end">
                       <h2 className="max-w-[88%] rounded-bubble rounded-br-[6px] bg-warm px-[18px] py-[11px] text-lead leading-[1.45] font-normal break-words whitespace-pre-wrap text-pretty md:max-w-[94%]">
                         <span className="sr-only">Question: </span>
                         {textOf(message)}
@@ -367,7 +401,7 @@ export default function Chat({
                       <Button variant="soft" size="sm" onClick={retry}>
                         Retry
                       </Button>
-                      <Button variant="outline" size="sm" onClick={() => clearError()}>
+                      <Button variant="outline" size="sm" onClick={dismiss}>
                         Dismiss
                       </Button>
                     </span>

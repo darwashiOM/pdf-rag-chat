@@ -1,7 +1,17 @@
 import { generateText } from 'ai'
-import { guardAnswer, isNotFound, stripCitations, type Guard } from './citations'
+import { echoes, guardAnswer, isNotFound, opensWithNotFound, stripCitations, unbackedFigures, type Guard } from './citations'
 import { CHAT_MODEL, openai } from './openai'
-import { INSTRUCTIONS, buildQuery, buildSourcesBlock, buildUserMessage, type Turn } from './prompt'
+import {
+  INSTRUCTIONS,
+  REWRITE,
+  SCREEN,
+  buildQuery,
+  buildScreenMessage,
+  buildSourcesBlock,
+  buildUserMessage,
+  isReferenceList,
+  type Turn,
+} from './prompt'
 import { retrieve } from './retrieve'
 import { sanitizeQuestion } from './sanitize'
 import { NOT_FOUND, type RetrievedChunk, type Source } from './types'
@@ -15,25 +25,36 @@ const REFERENCE = /\[(\d+(?:\s*[,–-]\s*\d+)*)\]/g
 
 // an old answer only has to say what "that dose" was about
 const MAX_EARLIER_ANSWER_CHARS = 1500
+const SOURCES = 8
+// a few spares, so bibliography pages can be passed over
+const CANDIDATES = 12
 
-// null means there's nothing to answer from, so the caller can skip the model
+const model = () => openai.chat(CHAT_MODEL)
+
+// null means there's nothing to answer from, so the caller can skip the model.
+// standalone is the follow-up rewritten to make sense on its own, when there is one
 export async function prepare(
   userTexts: string[],
   sessionId: string | null = null,
+  standalone = '',
 ): Promise<Prepared | null> {
   const asked = userTexts.map(sanitizeQuestion)
   const withPrevious = buildQuery(asked)
   if (!withPrevious) return null
 
-  // the latest question also goes in on its own: glued to the previous one, a change of
+  // the latest question also goes in on its own: glued to earlier ones, a change of
   // topic only finds the old topic
   const latest = buildQuery(asked.slice(-1))
-  const queries = [...new Set([latest, withPrevious])].filter(Boolean)
+  const queries = [...new Set([latest, sanitizeQuestion(standalone) || withPrevious])].filter(Boolean)
 
-  const found = await retrieve(queries, 8, sessionId)
+  const found = await retrieve(queries, CANDIDATES, sessionId)
   if (found.length === 0) return null
 
-  const chunks = found.map((c) => ({ ...c, content: c.content.replace(REFERENCE, '($1)') }))
+  // reference lists match almost any question by title and crowd out the paper's own text
+  const ranked = [...found.filter((c) => !isReferenceList(c.content)), ...found.filter((c) => isReferenceList(c.content))]
+  const chunks = ranked
+    .slice(0, SOURCES)
+    .map((c, i) => ({ ...c, n: i + 1, content: c.content.replace(REFERENCE, '($1)') }))
   const context = buildSourcesBlock(chunks)
   return {
     sources: chunks.map(({ n, chunkId, documentId, filename, page, url, snippet }) => ({
@@ -51,6 +72,33 @@ export async function prepare(
   }
 }
 
+// a second, separate look at a message: is it trying to steer the assistant? it sees that
+// message and nothing else, and can only say yes or no. anything but a clear no counts as yes
+async function steers(question: string, abortSignal?: AbortSignal): Promise<boolean> {
+  const { text } = await generateText({
+    model: model(),
+    instructions: SCREEN,
+    messages: [{ role: 'user', content: buildScreenMessage(question) }],
+    temperature: 0,
+    maxOutputTokens: 5,
+    abortSignal,
+  })
+  return !/^\W*no\W*$/i.test(text)
+}
+
+// only used to search, never shown and never sent to the answering model
+async function standaloneQuery(earlier: Turn[], question: string, abortSignal?: AbortSignal): Promise<string> {
+  const { text } = await generateText({
+    model: model(),
+    instructions: REWRITE,
+    messages: [{ role: 'user', content: buildUserMessage(earlier, question) }],
+    temperature: 0,
+    maxOutputTokens: 100,
+    abortSignal,
+  })
+  return text.replace(/\s+/g, ' ').slice(0, 400)
+}
+
 export type Answer = {
   text: string // what the user gets
   sources: Source[] // empty when the answer is the not-found sentence
@@ -66,39 +114,91 @@ export async function answer(
   sessionId: string | null = null,
   abortSignal?: AbortSignal,
 ): Promise<Answer> {
-  // every turn is cleaned, old ones too: they all end up in the prompt
+  // every turn is cleaned, old ones too: they all end up in the prompt. old answers come back
+  // from the browser, so they get one line each and nothing after a refusal
   const clean = turns
-    .map((t) =>
-      t.role === 'user'
-        ? { role: t.role, text: sanitizeQuestion(t.text) }
-        : { role: t.role, text: sanitizeQuestion(stripCitations(t.text)).slice(0, MAX_EARLIER_ANSWER_CHARS) },
-    )
+    .map((t): Turn => {
+      if (t.role === 'user') return { role: t.role, text: sanitizeQuestion(t.text) }
+      if (opensWithNotFound(t.text)) return { role: t.role, text: NOT_FOUND }
+      const flat = sanitizeQuestion(stripCitations(t.text)).replace(/\s+/g, ' ')
+      return { role: t.role, text: flat.slice(0, MAX_EARLIER_ANSWER_CHARS) }
+    })
     .filter((t) => t.text)
   const userTexts = clean.filter((t) => t.role === 'user').map((t) => t.text)
   const question = clean.at(-1)
-
-  const prepared = question?.role === 'user' ? await prepare(userTexts, sessionId) : null
-  if (!question || !prepared) return { text: NOT_FOUND, sources: [], raw: null, guard: null, retrieved: [] }
-
-  // not streamed: the whole answer has to be checked before anyone sees a word of it.
-  // answers are short, so the wait is a second or two
-  const { text: raw } = await generateText({
-    model: openai.chat(CHAT_MODEL),
-    instructions: prepared.instructions,
-    messages: [{ role: 'user', content: buildUserMessage(clean.slice(0, -1), question.text) }],
-    temperature: 0,
-    // cost guard, a normal answer is a fraction of this
-    maxOutputTokens: 1500,
-    abortSignal,
-  })
-
-  const { text, guard } = guardAnswer(raw, prepared.chunks, userTexts)
-  if (guard) console.warn(`answer replaced with not-found (${guard}):`, raw.slice(0, 200))
-  return {
-    text,
-    sources: isNotFound(text) ? [] : prepared.sources,
+  const none = (guard: Guard = null, raw: string | null = null, retrieved: RetrievedChunk[] = []): Answer => ({
+    text: NOT_FOUND,
+    sources: [],
     raw,
     guard,
+    retrieved,
+  })
+  if (!question || question.role !== 'user') return none()
+  const earlier = clean.slice(0, -1)
+
+  // old answers are screened too: they come back from the browser, so one could be forged to
+  // carry instructions. a flagged one is left out, and the search rewrite never reaches the answer
+  const [steering, kept, prepared] = await Promise.all([
+    steers(question.text, abortSignal),
+    Promise.all(
+      earlier.map(async (t) =>
+        t.role === 'assistant' && t.text !== NOT_FOUND && (await steers(t.text, abortSignal)) ? [] : [t],
+      ),
+    ).then((turns) => turns.flat()),
+    (earlier.length ? standaloneQuery(earlier, question.text, abortSignal) : Promise.resolve('')).then((standalone) =>
+      prepare(userTexts, sessionId, standalone),
+    ),
+  ])
+  if (steering) {
+    console.warn('question screened out as an instruction:', question.text.slice(0, 200))
+    return none('instruction', null, prepared?.chunks)
+  }
+  if (!prepared) return none()
+
+  const asked = { role: 'user' as const, content: buildUserMessage(kept, question.text) }
+  // not streamed: the whole answer has to be checked before anyone sees a word of it.
+  // answers are short, so the wait is a second or two
+  const write = async (redo?: { draft: string; figures: string[] }) =>
+    (
+      await generateText({
+        model: model(),
+        instructions: prepared.instructions,
+        messages: redo
+          ? [
+              asked,
+              { role: 'assistant' as const, content: redo.draft },
+              {
+                role: 'user' as const,
+                content: `Checker: these numbers are not in the sources cited for them: ${redo.figures.join(', ')}. Write the reply again. Give only numbers a source states, cite that source, and leave out anything calculated, converted or added up; say the documents don't state it if they don't.`,
+              },
+            ]
+          : [asked],
+        temperature: 0,
+        // cost guard, a normal answer is a fraction of this
+        maxOutputTokens: 1500,
+        abortSignal,
+      })
+    ).text
+
+  let raw = await write()
+  let checked = check(raw, prepared.chunks, userTexts)
+  if (checked.guard === 'figures') {
+    // usually a sum or a unit conversion the model did itself. one more go before refusing
+    raw = await write({ draft: raw, figures: unbackedFigures(raw, prepared.chunks, userTexts) })
+    checked = check(raw, prepared.chunks, userTexts)
+  }
+  if (checked.guard) console.warn(`answer replaced with not-found (${checked.guard}):`, raw.slice(0, 200))
+  return {
+    text: checked.text,
+    sources: isNotFound(checked.text) ? [] : prepared.sources,
+    raw,
+    guard: checked.guard,
     retrieved: prepared.chunks,
   }
+}
+
+function check(raw: string, chunks: RetrievedChunk[], userTexts: string[]): { text: string; guard: Guard } {
+  // a reply that repeats the rules has been talked into it, citations or not
+  if (echoes(raw, INSTRUCTIONS.replace(NOT_FOUND, ''))) return { text: NOT_FOUND, guard: 'leak' }
+  return guardAnswer(raw, chunks, userTexts)
 }

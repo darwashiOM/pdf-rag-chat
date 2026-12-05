@@ -15,6 +15,7 @@ const ASIDE = 'mt-2 max-w-[44ch] text-ui text-ink-subtle text-pretty'
 
 type Props = {
   docsLoaded: boolean
+  loadError: string | null
   readyCount: number
   processingCount: number
   sampleNames: string[]
@@ -25,6 +26,7 @@ type Props = {
 
 export default function EmptyState({
   docsLoaded,
+  loadError,
   readyCount,
   processingCount,
   sampleNames,
@@ -32,6 +34,18 @@ export default function EmptyState({
   onRefreshDocs,
   onPick,
 }: Props) {
+  if (!docsLoaded && loadError) {
+    return (
+      <div role="alert">
+        <h2 className={TITLE}>Couldn&apos;t load your documents</h2>
+        <p className={LEDE}>{loadError} You can ask questions once the list is back.</p>
+        <Button variant="outline" onClick={onRefreshDocs} className="mt-5">
+          Try again
+        </Button>
+      </div>
+    )
+  }
+
   if (!docsLoaded) {
     return (
       <p role="status" className="text-body text-ink-subtle">

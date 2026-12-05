@@ -68,6 +68,7 @@ export default function Home() {
   const docsButtonRef = useRef<HTMLButtonElement>(null)
   const sheetCloseRef = useRef<HTMLButtonElement>(null)
   const viewerCloseRef = useRef<HTMLButtonElement>(null)
+  const viewerPaneRef = useRef<HTMLDivElement>(null)
   const returnFocus = useRef<HTMLElement | null>(null)
 
   const apply = useCallback((result: LoadResult) => {
@@ -77,6 +78,8 @@ export default function Home() {
     }
     setDocs(result.list)
     setLoadError(null)
+    // its document was removed: nothing left to show
+    setViewer((v) => (v && !result.list.some((d) => d.id === v.documentId) ? null : v))
     return result.list
   }, [])
 
@@ -135,11 +138,17 @@ export default function Home() {
     // wait for inert to lift before focusing what's underneath
     requestAnimationFrame(() => {
       if (el?.isConnected) el.focus()
+      // opened from the phone sheet, which has closed since: its row can't take focus
+      if (el && document.activeElement !== el) docsButtonRef.current?.focus()
     })
   }, [])
 
   const openViewer = useCallback((target: ViewerTarget) => {
-    if (!returnFocus.current) returnFocus.current = document.activeElement as HTMLElement | null
+    // the latest opener wins, unless focus is sitting in the viewer itself (Safari doesn't focus clicked buttons)
+    const from = document.activeElement
+    if (from instanceof HTMLElement && from !== document.body && !viewerPaneRef.current?.contains(from)) {
+      returnFocus.current = from
+    }
     setSheetOpen(false)
     setViewer(target)
     // the viewer column narrows the chat, which can push the clicked citation out of view
@@ -150,6 +159,7 @@ export default function Home() {
   const openCitation = useCallback(
     ({ source, claim }: { source: Source; claim: string }) =>
       openViewer({
+        documentId: source.documentId,
         url: source.url,
         filename: source.filename,
         page: source.page,
@@ -236,6 +246,17 @@ export default function Home() {
         viewer ? 'xl:grid-cols-[300px_minmax(0,1fr)_clamp(380px,32vw,456px)]' : ''
       }`}
     >
+      {/* the sidebar is 60-odd tab stops with a full chat list */}
+      <a
+        href="#question"
+        onClick={(e) => {
+          e.preventDefault()
+          document.getElementById('question')?.focus()
+        }}
+        className="sr-only focus:not-sr-only focus:fixed focus:top-3 focus:left-3 focus:z-[60] focus:rounded-full focus:bg-accent focus:px-4 focus:py-2.5 focus:text-ui focus:font-semibold focus:text-on-accent"
+      >
+        Skip to question box
+      </a>
       <Sidebar
         view={sheetView}
         open={sheetOpen}
@@ -254,7 +275,7 @@ export default function Home() {
           docs={docs}
           loadError={loadError}
           refresh={refresh}
-          onOpenDoc={(doc) => openViewer({ url: doc.blobUrl, filename: doc.filename, page: 1 })}
+          onOpenDoc={(doc) => openViewer({ documentId: doc.id, url: doc.blobUrl, filename: doc.filename, page: 1 })}
         />
       </Sidebar>
 
@@ -324,6 +345,7 @@ export default function Home() {
               onMessagesChange={saveMessages}
               onNewChat={newChat}
               docsLoaded={docs !== null}
+              loadError={loadError}
               readyCount={readyCount}
               processingCount={processingCount}
               sampleNames={sampleNames}
@@ -345,7 +367,10 @@ export default function Home() {
             className="fixed inset-0 z-40 hidden bg-scrim md:block xl:hidden"
           />
           {/* full screen on a phone, floating pane on a tablet, third column from xl */}
-          <div className="fixed inset-0 z-50 min-h-0 min-w-0 overflow-hidden bg-warm md:inset-y-3.5 md:right-3.5 md:left-auto md:w-[min(456px,calc(100vw-28px))] md:rounded-pane md:shadow-float xl:static xl:z-auto xl:w-auto xl:shadow-none">
+          <div
+            ref={viewerPaneRef}
+            className="fixed inset-0 z-50 min-h-0 min-w-0 overflow-hidden bg-warm md:inset-y-3.5 md:right-3.5 md:left-auto md:w-[min(456px,calc(100vw-28px))] md:rounded-pane md:shadow-float xl:static xl:z-auto xl:w-auto xl:shadow-none"
+          >
             <PdfViewer target={viewer} modal={viewerModal} onClose={closeViewer} closeRef={viewerCloseRef} />
           </div>
         </>

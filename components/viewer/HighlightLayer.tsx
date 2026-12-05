@@ -38,24 +38,38 @@ export default function HighlightLayer({ rects, fallback, pulse, width }: Props)
   }, [rects, width])
 
   return (
-    // blend as one group so overlapping line boxes don't darken each other
-    <div
-      aria-hidden="true"
-      className="pointer-events-none absolute top-0 left-0 z-10 h-full mix-blend-multiply"
-      style={{ width }}
-    >
-      {rects.map((r, i) => (
-        <span
-          key={i}
-          ref={i === 0 ? firstRef : undefined}
-          className={`absolute rounded-sm ${
-            fallback
-              ? 'bg-highlight-soft/50'
-              : `bg-highlight-soft shadow-[0_0_0_2px_var(--color-highlight-soft)] ${pulse ? 'animate-glow' : ''}`
-          }`}
-          style={{ left: pct(r.x), top: pct(r.y), width: pct(r.w), height: pct(r.h) }}
-        />
-      ))}
-    </div>
+    <>
+      {/* blend as one group so overlapping line boxes don't darken each other */}
+      <div
+        aria-hidden="true"
+        className="pointer-events-none absolute top-0 left-0 z-10 h-full mix-blend-multiply"
+        style={{ width }}
+      >
+        {rects.map((r, i) => (
+          <span
+            key={i}
+            ref={i === 0 ? firstRef : undefined}
+            className={`absolute rounded-sm ${
+              fallback
+                ? 'bg-highlight-soft/80'
+                : `bg-highlight-soft shadow-[0_0_0_2px_var(--color-highlight-soft)] ${pulse ? 'animate-glow' : ''}`
+            }`}
+            style={{ left: pct(r.x), top: pct(r.y), width: pct(r.w), height: pct(r.h) }}
+          />
+        ))}
+      </div>
+      {/* unblended coral underline: multiply alone goes grey on tinted boxes and is faint at 1x */}
+      {!fallback && (
+        <div aria-hidden="true" className="pointer-events-none absolute top-0 left-0 z-10 h-full" style={{ width }}>
+          {rects.map((r, i) => (
+            <span
+              key={i}
+              className="absolute h-[1.5px] rounded-full bg-highlight"
+              style={{ left: pct(r.x), top: `calc(${pct(r.y + r.h)} + 1px)`, width: pct(r.w) }}
+            />
+          ))}
+        </div>
+      )}
+    </>
   )
 }
