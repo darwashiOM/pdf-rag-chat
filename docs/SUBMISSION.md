@@ -5,7 +5,7 @@ Hi,
 Here is my take-home: a PDF question-answering app that answers only from the uploaded documents, cites the page for every claim, and says so plainly when the documents don't have the answer.
 
 - Repo: https://github.com/darwashiOM/pdf-rag-chat
-- Live: <LIVE_URL>
+- Live: https://pdf-rag-chat-lyart.vercel.app
 - Build recording: <RECORDING_URL>
 
 Two sample PDFs (a CDC gonorrhea treatment update and a vitamin D COVID-19 trial) are preloaded, so you can ask questions without uploading anything.
