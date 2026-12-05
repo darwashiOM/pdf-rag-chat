@@ -12,7 +12,7 @@ type Row = {
   content: string
 }
 
-// the session's uploads plus the shared samples (samples only when there's no session)
+// the session's uploads plus the samples it hasn't removed (all samples when there's no session)
 async function search(embedding: number[], k: number, sessionId: string | null): Promise<Row[]> {
   const vector = JSON.stringify(embedding)
   return (await sql`
@@ -20,6 +20,9 @@ async function search(embedding: number[], k: number, sessionId: string | null):
     from chunks c
     join documents d on d.id = c.document_id
     where d.status = 'ready' and (d.session_id is null or d.session_id = ${sessionId})
+      and not exists (
+        select 1 from hidden_samples h where h.document_id = d.id and h.session_id = ${sessionId}
+      )
     order by c.embedding <=> ${vector}::vector
     limit ${k}
   `) as Row[]

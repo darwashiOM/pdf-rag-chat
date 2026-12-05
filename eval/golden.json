@@ -180,7 +180,7 @@
     "expectPages": [3, 4],
     "mustInclude": ["fluoroquinolones", "alternative"],
     "answerable": true,
-    "note": "round-3 break: the answer said only 'no longer recommended' and the marker for p. 3 was pruned because that chunk lacks '2012'. Cefixime 800 mg is still listed as an alternative when ceftriaxone is not available (p. 3 text, p. 4 box), so one of those pages must be cited"
+    "note": "round-3 break: the answer said only 'no longer recommended' and the marker for p. 3 was pruned because that chunk lacks '2012'. Cefixime 800 mg is still listed as an alternative when ceftriaxone is not available (p. 3 text, p. 4 box), so one of those pages must be cited. The marker is fixed; the nuance is a known miss that comes and goes (passed 1 of 2 full runs): the model sometimes stops at 'no longer recommended'"
   },
   {
     "question": "Why would vitamin D help in COVID-19?",
@@ -206,7 +206,7 @@
     "expectPages": [3, 4],
     "mustInclude": ["culture", "24 hours"],
     "answerable": true,
-    "note": "Known miss, comes and goes. The sentence runs over the p. 3 to p. 4 page break, so 'report the case to CDC ... within 24 hours' starts a different chunk from the steps before it and the model often stops at the break"
+    "note": "round-3 break: the sentence runs over the p. 3 to p. 4 page break, so 'report the case to CDC ... within 24 hours' starts a different chunk from the steps before it, and the answer stopped at the break. Each source now says which source it carries straight on from"
   },
   {
     "question": "Does vitamin D speed up recovery from cough in COVID-19?",

@@ -11,6 +11,8 @@ const GENERIC = [
 
 const TITLE = 'max-w-[14ch] text-[28px] leading-[1.12] font-bold tracking-[-0.022em] text-balance md:text-display'
 const LEDE = 'mt-3 max-w-[44ch] text-read text-ink-muted text-pretty'
+// the three message states (error, reading, no documents) sit centred in the pane
+const CENTRED = 'mx-auto flex min-h-full max-w-[46ch] flex-col items-center justify-center text-center'
 const ASIDE = 'mt-2 max-w-[44ch] text-ui text-ink-subtle text-pretty'
 
 type Props = {
@@ -36,9 +38,12 @@ export default function EmptyState({
 }: Props) {
   if (!docsLoaded && loadError) {
     return (
-      <div role="alert">
+      <div role="alert" className={CENTRED}>
         <h2 className={TITLE}>Couldn&apos;t load your documents</h2>
-        <p className={LEDE}>{loadError} You can ask questions once the list is back.</p>
+        <p className={LEDE}>
+          {loadError.replace(/^Couldn.t load your documents\.\s*/, '')} You can ask questions once the
+          list is back.
+        </p>
         <Button variant="outline" onClick={onRefreshDocs} className="mt-5">
           Try again
         </Button>
@@ -56,7 +61,7 @@ export default function EmptyState({
 
   if (readyCount === 0 && processingCount > 0) {
     return (
-      <div>
+      <div className={CENTRED}>
         <h2 className={TITLE}>Reading your documents</h2>
         <p className={LEDE}>
           {processingCount === 1 ? 'One document is' : `${processingCount} documents are`} being read
@@ -71,7 +76,7 @@ export default function EmptyState({
 
   if (readyCount === 0) {
     return (
-      <div>
+      <div className={CENTRED}>
         <h2 className={TITLE}>Start with a PDF</h2>
         <p className={LEDE}>
           Upload a guideline, paper or report, then ask about it. Each answer points to the page it

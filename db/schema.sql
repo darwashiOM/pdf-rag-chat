@@ -35,6 +35,14 @@ create index if not exists documents_content_hash_idx on documents (content_hash
 -- where each sentence of a chunk sits on its page, so a citation can highlight the exact one
 alter table chunks add column if not exists sentences jsonb;
 
+-- samples a browser removed from its own library. the sample itself stays for everyone else
+create table if not exists hidden_samples (
+  session_id text not null,
+  document_id uuid not null references documents on delete cascade,
+  created_at timestamptz not null default now(),
+  primary key (session_id, document_id)
+);
+
 -- answers to the starter questions, generated once when the samples are loaded
 create table if not exists starter_answers (
   question text primary key,

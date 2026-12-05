@@ -45,6 +45,8 @@ type Props = {
   initialMessages: ChatMessage[]
   onMessagesChange: (messages: ChatMessage[]) => void
   onNewChat: () => void
+  // bumps when New chat is asked for and this blank chat is already it
+  nudge: number
   docsLoaded: boolean
   // set when the document list couldn't be fetched
   loadError: string | null
@@ -65,6 +67,7 @@ export default function Chat({
   initialMessages,
   onMessagesChange,
   onNewChat,
+  nudge,
   docsLoaded,
   loadError,
   readyCount,
@@ -170,6 +173,18 @@ export default function Chat({
     // once per chat: the component is keyed by conversation
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
+
+  // already on the blank chat: nothing to switch to, so point at the box instead
+  const [pulse, setPulse] = useState(false)
+  const nudged = useRef(nudge)
+  useEffect(() => {
+    if (nudge === nudged.current) return
+    nudged.current = nudge
+    if (window.matchMedia('(pointer: fine)').matches) inputRef.current?.focus({ preventScroll: true })
+    setPulse(true)
+    const t = setTimeout(() => setPulse(false), 600)
+    return () => clearTimeout(t)
+  }, [nudge])
 
   function ask(text: string) {
     const question = text.trim()
@@ -306,7 +321,7 @@ export default function Chat({
           {conversationId === '' ? (
             <ChatHydrating />
           ) : empty ? (
-            <div className="w-full max-w-[640px] px-4 pt-4 pb-6 md:px-[30px] md:pt-0 md:pb-[30px]">
+            <div className="mx-auto w-full max-w-[640px] px-4 pt-4 pb-6 md:px-[30px] md:pt-0 md:pb-[30px]">
               {!docsLoaded && !loadError ? (
                 <EmptySkeleton />
               ) : (
@@ -452,7 +467,9 @@ export default function Chat({
                 e.preventDefault()
                 ask(input)
               }}
-              className="flex items-end gap-2.5 rounded-field border-[1.5px] border-transparent bg-canvas py-2 pr-2 pl-5 transition-colors duration-150 focus-within:border-accent focus-within:bg-surface"
+              className={`flex items-end gap-2.5 rounded-field border-[1.5px] border-transparent bg-canvas py-2 pr-2 pl-5 ring-accent-line transition-[background-color,border-color,box-shadow] duration-300 ease-soft focus-within:border-accent focus-within:bg-surface ${
+                pulse ? 'ring-4' : 'ring-0'
+              }`}
             >
               <label htmlFor="question" className="sr-only">
                 Ask a question about your documents

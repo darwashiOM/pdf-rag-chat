@@ -1,7 +1,7 @@
 import { isOwnBlobUrl, MAX_PDF_BYTES } from '@/lib/blob-url'
 import { chunkPages, embedInput } from '@/lib/chunk'
 import { sql } from '@/lib/db'
-import { deleteBlob } from '@/lib/documents'
+import { deleteBlob, unhideSample } from '@/lib/documents'
 import { embedTexts } from '@/lib/embed'
 import { sha256Hex } from '@/lib/hash'
 import { extractPages } from '@/lib/pdf/extract'
@@ -117,6 +117,8 @@ export async function ingestDocument(input: {
     // hash what we actually downloaded, never what the client says it sent
     const existing = await claimHash(documentId, await sha256Hex(data), sessionId)
     if (existing) {
+      // it may be a sample this browser removed: bring it back rather than keep a second copy
+      if (sessionId) await unhideSample(existing.id, sessionId)
       // row first: two duplicates of one url would otherwise each see the other's row and keep the blob
       await sql`delete from documents where id = ${documentId}`
       await deleteBlobIfUnused(url)

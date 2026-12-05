@@ -1,8 +1,9 @@
 'use client'
 
-import { useEffect, useState, type ReactNode } from 'react'
+import { useEffect, useMemo, useState, type ReactNode } from 'react'
 import { isNotFound, splitCitations, stripCitations } from '@/lib/citations'
 import { NOT_FOUND, type Source } from '@/lib/types'
+import { numberCitations } from './chat/numbering'
 import { NotFoundIcon } from './icons'
 import { citeClass, Pill } from './ui/Pill'
 
@@ -55,6 +56,9 @@ function claimsIn(text: string, sources: Source[]): { source: Source; claim: str
   return out
 }
 
+// a marker with the number the reader sees for it
+type Cited = { source: Source; claim: string; n: number }
+
 type CiteProps = {
   sources: Source[]
   isRemoved: (source: Source) => boolean
@@ -63,9 +67,8 @@ type CiteProps = {
 }
 
 // bold first, citations inside it, so "**500 mg [1]**" keeps its pill
-function Inline({ text, sources, isRemoved, isActive, onCite }: CiteProps & { text: string }) {
-  const claims = claimsIn(text, sources)
-  // segments are walked in reading order, so the nth pill here is the nth claim
+function Inline({ text, cites, sources, isRemoved, isActive, onCite }: CiteProps & { text: string; cites: Cited[] }) {
+  // segments are walked in reading order, so the nth pill here is the nth cite
   let seen = 0
 
   const cite = (segment: string, key: string) => {
@@ -93,17 +96,19 @@ function Inline({ text, sources, isRemoved, isActive, onCite }: CiteProps & { te
       for (;;) {
         const next = pieces[i]
         if (next?.type === 'cite') {
-          const claim = claims[seen++]?.claim ?? ''
+          const cited = cites[seen++]
           // [1][1] is one pill
-          if (!shown.includes(next.source.n)) {
-            shown.push(next.source.n)
+          if (cited && !shown.includes(cited.n)) {
+            shown.push(cited.n)
+            // from here on the source carries the number on the page, not the model's
+            const source = { ...cited.source, n: cited.n }
             pills.push(
               <CitePill
-                key={next.source.n}
-                source={next.source}
-                removed={isRemoved(next.source)}
-                active={isActive(next.source)}
-                onClick={() => onCite(next.source, claim)}
+                key={cited.n}
+                source={source}
+                removed={isRemoved(source)}
+                active={isActive(source)}
+                onClick={() => onCite(source, cited.claim)}
               />,
             )
           }
@@ -151,11 +156,38 @@ type Props = CiteProps & {
 
 export default function AnswerText({ text, sources, streaming, isRemoved, isActive, onCite }: Props) {
   const trimmed = text.trim()
+  const notFound = isNotFound(text)
+  const blocks = useMemo(() => toBlocks(text), [text])
+
+  // every marker in reading order, per paragraph or bullet
+  const units = useMemo(
+    () => blocks.map((b) => (b.type === 'list' ? b.items : [b.text]).map((unit) => claimsIn(unit, sources))),
+    [blocks, sources],
+  )
+  const marks = useMemo(() => units.flat(2), [units])
+
+  // looked up once the answer is whole, and all applied at once so the numbers settle in one step
+  const wanted = useMemo(
+    () => marks.filter((m) => m.source.chunkId !== '' && m.claim !== '' && !isRemoved(m.source)),
+    // isRemoved is a new function every render; the marks are what change
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [marks],
+  )
+  const picked = usePicked(wanted, !streaming && !notFound)
+
+  const { numbers, citations } = numberCitations(
+    marks.map((m) => {
+      const got = picked?.get(pickKey(m.source.chunkId, m.claim))
+      // a fallback is the whole passage, not a sentence: that pill keeps its own number
+      return { chunkId: m.source.chunkId, claim: m.claim, sentence: got && !got.fallback ? got.sentence : undefined }
+    }),
+  )
+  const settled = picked !== null
 
   // don't flash half of the not-found sentence as if it were an answer
   if (streaming && trimmed && NOT_FOUND.startsWith(trimmed)) return null
 
-  if (isNotFound(text)) {
+  if (notFound) {
     return (
       <p className="mb-1 flex max-w-[60ch] items-center gap-3 rounded-card border-[1.5px] border-dashed border-accent-line px-4 py-2.5 text-lead text-ink-muted">
         <NotFoundIcon className="text-ink-subtle" />
@@ -164,7 +196,6 @@ export default function AnswerText({ text, sources, streaming, isRemoved, isActi
     )
   }
 
-  const blocks = toBlocks(text)
   const caret = (
     <span
       aria-hidden="true"
@@ -172,15 +203,9 @@ export default function AnswerText({ text, sources, streaming, isRemoved, isActi
     />
   )
 
-  // one row per cited passage, with the first sentence that leaned on it
-  const cited: { source: Source; claim: string }[] = []
-  for (const block of blocks) {
-    for (const unit of block.type === 'list' ? block.items : [block.text]) {
-      for (const c of claimsIn(unit, sources)) {
-        if (!cited.some((x) => x.source.n === c.source.n)) cited.push(c)
-      }
-    }
-  }
+  // the nth marker overall is the nth number
+  let at = 0
+  const numbered = units.map((items) => items.map((cites) => cites.map((c): Cited => ({ ...c, n: numbers[at++] }))))
 
   const pass = { sources, isRemoved, isActive, onCite }
 
@@ -193,14 +218,14 @@ export default function AnswerText({ text, sources, streaming, isRemoved, isActi
             <ul key={i} className="flex list-disc flex-col gap-1 pl-5 marker:text-accent-line">
               {block.items.map((item, j) => (
                 <li key={j}>
-                  <Inline text={item} {...pass} />
+                  <Inline text={item} cites={numbered[i][j]} {...pass} />
                   {j === block.items.length - 1 && tail}
                 </li>
               ))}
             </ul>
           ) : (
             <p key={i} className="whitespace-pre-wrap">
-              <Inline text={block.text} {...pass} />
+              <Inline text={block.text} cites={numbered[i][0]} {...pass} />
               {tail}
             </p>
           )
@@ -208,22 +233,28 @@ export default function AnswerText({ text, sources, streaming, isRemoved, isActi
       </div>
 
       {/* once the answer is whole: mid-stream the list would grow under the reader */}
-      {cited.length > 0 && !streaming && (
+      {citations.length > 0 && !streaming && (
         <div className="mt-3">
           <h3 className="mb-1.5 text-note font-semibold text-ink-subtle">
-            {cited.length === 1 ? 'Cited page' : 'Cited pages'}
+            {citations.length === 1 ? 'Cited page' : 'Cited pages'}
           </h3>
           <ul className="flex flex-col gap-1.5">
-            {cited.map(({ source, claim }) => (
-              <SourceCard
-                key={source.n}
-                source={source}
-                claim={claim}
-                removed={isRemoved(source)}
-                active={isActive(source)}
-                onCite={onCite}
-              />
-            ))}
+            {/* one row per number, quoting the sentence that number highlights */}
+            {citations.map((c) => {
+              const source = { ...marks[c.first].source, n: c.n }
+              const got = picked?.get(pickKey(c.chunkId, c.claim))
+              return (
+                <SourceCard
+                  key={c.n}
+                  source={source}
+                  claim={c.claim}
+                  quote={settled ? got?.sentence || source.snippet : null}
+                  removed={isRemoved(source)}
+                  active={isActive(source)}
+                  onCite={onCite}
+                />
+              )
+            })}
           </ul>
         </div>
       )}
@@ -249,9 +280,10 @@ function CitePill({
       disabled={removed}
       onClick={onClick}
       title={removed ? `${where} (document removed)` : where}
-      aria-label={`Citation ${source.n}, ${where}${removed ? ', document removed' : ''}`}
+      aria-label={`Citation ${source.n}: ${where}${removed ? ', document removed' : ''}`}
       // the ::after makes it a fair tap target without growing the line
-      className={`${citeClass(active && !removed)} mx-px align-[2px] after:absolute after:-inset-x-[3px] after:-inset-y-2.5 max-md:mx-1 max-md:after:-inset-x-1 enabled:hover:-translate-y-px disabled:bg-canvas disabled:text-ink-subtle disabled:line-through md:after:-inset-y-1 ${
+      // one width for 1 and 12, so a number settling never moves the line
+      className={`${citeClass(active && !removed)} mx-px w-[26px] px-0! align-[2px] tabular-nums md:w-[23px] after:absolute after:-inset-x-[3px] after:-inset-y-2.5 max-md:mx-1 max-md:after:-inset-x-1 enabled:hover:-translate-y-px disabled:bg-canvas disabled:text-ink-subtle disabled:line-through md:after:-inset-y-1 ${
         active ? '' : 'enabled:hover:bg-accent-line'
       }`}
     >
@@ -260,60 +292,72 @@ function CitePill({
   )
 }
 
-// the sentence the viewer will highlight for a claim, so a card quotes the support and not the top of the chunk
-const quotes = new Map<string, Promise<string>>()
+type Picked = { sentence: string; fallback: boolean }
 
-function quoteFor(chunkId: string, claim: string): Promise<string> {
-  const key = `${chunkId}\n${claim}`
-  let quote = quotes.get(key)
-  if (!quote) {
-    quote = fetch('/api/highlight', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ chunkId, claim: claim.slice(0, 1000) }),
+// the sentence the viewer will highlight for a claim. settled lookups only, so an abort never poisons it
+const picks = new Map<string, Picked>()
+const pickKey = (chunkId: string, claim: string) => `${chunkId}\n${claim}`
+
+// What /api/highlight picks for each claim; null until every lookup has settled (a failed one is
+// just missing from the map). All or nothing, so the numbers change once and not per response.
+function usePicked(marks: { source: Source; claim: string }[], enabled: boolean): Map<string, Picked> | null {
+  const keys = [...new Set(marks.map((m) => pickKey(m.source.chunkId, m.claim)))]
+  const sig = keys.join('\u0000')
+  // sig spells out every key, so the effect reads the marks it was made from
+  const missing = enabled ? keys.filter((k) => !picks.has(k)) : []
+  const [done, setDone] = useState<string | null>(null)
+
+  useEffect(() => {
+    if (missing.length === 0) return
+    const ctrl = new AbortController()
+    void Promise.all(
+      missing.map((key) => {
+        const cut = key.indexOf('\n')
+        return fetch('/api/highlight', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ chunkId: key.slice(0, cut), claim: key.slice(cut + 1).slice(0, 1000) }),
+          signal: ctrl.signal,
+        })
+          .then((res) => (res.ok ? res.json() : null))
+          .then((body: { sentence?: unknown; fallback?: unknown } | null) => {
+            if (!body) return
+            picks.set(key, {
+              sentence: typeof body.sentence === 'string' ? body.sentence.trim() : '',
+              fallback: body.fallback === true,
+            })
+          })
+          .catch(() => {})
+      }),
+    ).then(() => {
+      if (!ctrl.signal.aborted) setDone(sig)
     })
-      .then((res) => (res.ok ? res.json() : null))
-      .then((body: { sentence?: unknown } | null) => (typeof body?.sentence === 'string' ? body.sentence.trim() : ''))
-      .catch(() => {
-        quotes.delete(key)
-        return ''
-      })
-    quotes.set(key, quote)
-  }
-  return quote
+    return () => ctrl.abort()
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [sig, enabled])
+
+  if (!enabled) return null
+  if (missing.length > 0 && done !== sig) return null
+  return picks
 }
 
 function SourceCard({
   source: s,
   claim,
+  quote,
   removed,
   active,
   onCite,
 }: {
   source: Source
   claim: string
+  // null while the lookups are out
+  quote: string | null
   removed: boolean
   active: boolean
   onCite: (source: Source, claim: string) => void
 }) {
   const on = !removed && active
-  // chats saved before highlighting have no chunk id; they keep the stored snippet
-  const lookUp = !removed && s.chunkId !== '' && claim !== ''
-  const [got, setGot] = useState<{ claim: string; quote: string } | null>(null)
-
-  useEffect(() => {
-    if (!lookUp) return
-    let live = true
-    void quoteFor(s.chunkId, claim).then((quote) => {
-      if (live) setGot({ claim, quote })
-    })
-    return () => {
-      live = false
-    }
-  }, [lookUp, s.chunkId, claim])
-
-  const ready = !lookUp || got?.claim === claim
-  const quote = (lookUp && got?.claim === claim && got.quote) || s.snippet
 
   return (
     <li>
@@ -339,7 +383,7 @@ function SourceCard({
         <Pill tone="page">Page {s.page}</Pill>
         {/* one line always, so the swap from blank to quote never moves the thread */}
         <span className={`col-span-2 mt-0.5 truncate ${removed ? 'text-ink-subtle' : 'text-ink-muted'}`}>
-          {removed ? 'Document removed' : ready ? `“${quote}”` : '\u00a0'}
+          {removed ? 'Document removed' : quote !== null ? `“${quote}”` : '\u00a0'}
         </span>
       </button>
     </li>

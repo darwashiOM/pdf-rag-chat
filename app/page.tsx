@@ -24,7 +24,7 @@ function useMediaQuery(query: string): boolean {
   )
 }
 
-type LoadResult = { list: DocumentRow[] } | { error: string }
+type LoadResult = { list: DocumentRow[]; hiddenSamples: number } | { error: string }
 
 async function loadDocs(): Promise<LoadResult> {
   const fallback = "Couldn't load the document list."
@@ -34,7 +34,8 @@ async function loadDocs(): Promise<LoadResult> {
     const body: unknown = await res.json()
     const list = Array.isArray(body) ? body : (body as { documents?: unknown } | null)?.documents
     if (!Array.isArray(list)) return { error: fallback }
-    return { list: list as DocumentRow[] }
+    const hidden = (body as { hiddenSamples?: unknown } | null)?.hiddenSamples
+    return { list: list as DocumentRow[], hiddenSamples: typeof hidden === 'number' ? hidden : 0 }
   } catch {
     const offline = typeof navigator !== 'undefined' && navigator.onLine === false
     return { error: offline ? "You're offline. Reconnect to load your documents." : fallback }
@@ -51,6 +52,7 @@ function plural(n: number) {
 export default function Home() {
   const [docs, setDocs] = useState<DocumentRow[] | null>(null)
   const [loadError, setLoadError] = useState<string | null>(null)
+  const [hiddenSamples, setHiddenSamples] = useState(0)
   const [sheetOpen, setSheetOpen] = useState(false)
   const [sheetView, setSheetView] = useState<SidebarView>('docs')
   const [viewer, setViewer] = useState<ViewerTarget | null>(null)
@@ -81,6 +83,7 @@ export default function Home() {
       return null
     }
     setDocs(result.list)
+    setHiddenSamples(result.hiddenSamples)
     setLoadError(null)
     // its document was removed: nothing left to show
     setViewer((v) => (v && !result.list.some((d) => d.id === v.documentId) ? null : v))
@@ -179,10 +182,12 @@ export default function Home() {
     setSheetOpen(false)
   }, [])
 
+  const [nudge, setNudge] = useState(0)
   const newChat = useCallback(() => {
     leaveChat()
-    conversations.create()
-  }, [leaveChat])
+    // already on the blank one, so the question box answers the click
+    if (conversations.create() === activeId) setNudge((n) => n + 1)
+  }, [leaveChat, activeId])
 
   const selectChat = useCallback(
     (id: string) => {
@@ -284,6 +289,7 @@ export default function Home() {
         <DocumentPanel
           docs={docs}
           loadError={loadError}
+          hiddenSamples={hiddenSamples}
           refresh={refresh}
           onOpenDoc={(doc) => openViewer({ documentId: doc.id, url: doc.blobUrl, filename: doc.filename, page: 1 })}
         />
@@ -378,6 +384,7 @@ export default function Home() {
               initialMessages={initialMessages}
               onMessagesChange={saveMessages}
               onNewChat={newChat}
+              nudge={nudge}
               docsLoaded={docs !== null}
               loadError={loadError}
               readyCount={readyCount}

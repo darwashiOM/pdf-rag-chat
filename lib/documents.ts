@@ -32,13 +32,16 @@ function toDocument(r: Row): DocumentRow {
   }
 }
 
-// with a session: that browser's uploads plus the shared samples. without: everything (scripts)
+// with a session: that browser's uploads plus the samples it hasn't removed. without: everything (scripts)
 export async function listDocuments(sessionId?: string): Promise<DocumentRow[]> {
   const all = sessionId === undefined
   const rows = (await sql`
     select id, filename, blob_url, page_count, status, error, created_at, session_id, content_hash
     from documents
-    where ${all} or session_id is null or session_id = ${sessionId ?? null}
+    where ${all} or session_id = ${sessionId ?? null}
+      or (session_id is null and not exists (
+        select 1 from hidden_samples h where h.document_id = documents.id and h.session_id = ${sessionId ?? null}
+      ))
     order by session_id is null desc, created_at desc
   `) as Row[]
   return rows.map(toDocument)
@@ -56,11 +59,40 @@ export async function findDuplicate(hash: string, sessionId: string | null): Pro
     order by created_at, id
     limit 1
   `) as Row[]
-  return rows[0] ? toDocument(rows[0]) : null
+  if (!rows[0]) return null
+  // uploading a sample you removed just brings it back
+  if (rows[0].session_id === null && sessionId) await unhideSample(rows[0].id, sessionId)
+  return toDocument(rows[0])
+}
+
+// samples are shared, so removing one only hides it for this browser. false = not a sample
+export async function hideSample(id: string, sessionId: string): Promise<boolean> {
+  const rows = await sql`
+    insert into hidden_samples (session_id, document_id)
+    select ${sessionId}, id from documents where id = ${id} and session_id is null
+    on conflict (session_id, document_id) do update set created_at = hidden_samples.created_at
+    returning document_id
+  `
+  return rows.length > 0
+}
+
+export async function unhideSample(id: string, sessionId: string): Promise<void> {
+  await sql`delete from hidden_samples where session_id = ${sessionId} and document_id = ${id}`
+}
+
+export async function restoreSamples(sessionId: string): Promise<void> {
+  await sql`delete from hidden_samples where session_id = ${sessionId}`
+}
+
+export async function hiddenSampleIds(sessionId: string): Promise<string[]> {
+  const rows = (await sql`
+    select document_id from hidden_samples where session_id = ${sessionId}
+  `) as { document_id: string }[]
+  return rows.map((r) => r.document_id)
 }
 
 // chunks go with the row (cascade). false means nothing matched.
-// with a session you can only delete your own uploads, never the samples
+// with a session you can only delete your own uploads, never the samples (those get hidden instead)
 export async function deleteDocument(id: string, sessionId?: string): Promise<boolean> {
   const all = sessionId === undefined
   const rows = (await sql`

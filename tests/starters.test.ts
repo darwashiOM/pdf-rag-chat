@@ -99,6 +99,8 @@ describe('freshStarters', () => {
 
 const listStarterAnswers = vi.hoisted(() => vi.fn())
 vi.mock('@/lib/starter-answers', () => ({ listStarterAnswers }))
+vi.mock('@/lib/documents', () => ({ hiddenSampleIds: async () => [] }))
+vi.mock('@/lib/session', () => ({ getSessionId: async () => 'session-1' }))
 // outside a request there's nothing to wait for
 vi.mock('next/server', () => ({ connection: async () => {} }))
 
@@ -107,13 +109,13 @@ import { GET } from '@/app/api/starters/route'
 describe('GET /api/starters', () => {
   beforeEach(() => listStarterAnswers.mockReset())
 
-  it('returns the stored starters and lets them be cached briefly', async () => {
+  it('returns the stored starters, uncached because they depend on what this browser removed', async () => {
     const starters = [{ question: 'Q?', answer: 'A [1].', sources: [source(1)] }]
     listStarterAnswers.mockResolvedValueOnce(starters)
     const res = await GET()
     expect(res.status).toBe(200)
     expect(await res.json()).toEqual({ starters })
-    expect(res.headers.get('cache-control')).toMatch(/max-age=\d+/)
+    expect(res.headers.get('cache-control')).toBe('private, no-store')
   })
 
   it('hides database errors behind a plain message and never caches them', async () => {

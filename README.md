@@ -2,7 +2,7 @@
 
 Upload PDFs and ask questions about them. Every answer comes only from the documents, carries a citation chip per claim (`filename p. N`), and clicking a chip opens that page of the original PDF with the supporting sentence highlighted. When the documents don't contain the answer, the reply is one fixed sentence instead of a guess. Built with Next.js 16 (App Router), Postgres with pgvector, Vercel Blob and OpenAI.
 
-Live: <LIVE_URL>
+Live: https://pdf-rag-chat-lyart.vercel.app
 
 Two sample PDFs are in `samples/` and are preloaded on the live site, so you can ask straight away. Sources and licences are in [`samples/SOURCES.md`](samples/SOURCES.md).
 
@@ -77,7 +77,7 @@ ASK
                                        │ sanitise every turn, wrap the question in <<< >>>
                                        │ retrieve: top 8 chunks by cosine distance, exact scan,
                                        │   for the question alone and the question + previous one
-                                       │ one model call (gpt-4.1-mini, temperature 0), not streamed
+                                       │ one model call (gpt-4.1-mini, temperature 0), streamed
                                        │ guard: no valid citation, or a figure no source contains
                                        │   -> replaced with the not-found sentence
                                        v
@@ -111,7 +111,7 @@ Where things live:
 | Exact vector scan, no index | At this size it takes milliseconds and has perfect recall. An HNSW index would only add approximation; it becomes worth it at hundreds of thousands of chunks |
 | Retrieve, then one model call. No tool calling | One predictable, cheap call per question, and the model can never answer without sources in front of it |
 | Fixed not-found sentence plus a server-side guard | The prompt asks for grounded answers; the guard enforces it. An answer with no valid citation, or with a number that appears in none of the retrieved sources, is replaced with the not-found sentence before the user sees it |
-| Answer is not streamed | The whole answer has to pass the guard before any of it is shown. Answers are short, so the cost is a second or two |
+| Answer is streamed, then checked | The first ~120 characters are held back so a refusal or an injected opening never shows. The full answer is checked at the end, and a rejected one is replaced in place, so a bad answer can be visible briefly |
 | `<<< >>>` wrapper plus a sanitiser | The question reaches the model as quoted data. The sanitiser strips anything that could close the wrapper early, including lookalike and encoded brackets |
 | Highlight from positions saved at ingest | Rectangles per sentence are stored with each chunk, so the viewer draws the cited occurrence. Searching the rendered page for the words would highlight the wrong copy of a repeated sentence |
 | Anonymous cookie session, samples shared | No login to build or to sit in front of a grader. A random id in an httpOnly cookie scopes uploads to the browser that made them |
@@ -174,21 +174,54 @@ Open http://localhost:3000. The two samples should be listed as ready, and the s
 
 From the final runs before submission, on `gpt-4.1-mini`.
 
-Unit tests: <UNIT_COUNT>
+Unit tests: 356 passing in 20 files (`npm test`, offline)
 
-End to end: <E2E_RESULT>
+End to end: 30 passed, 4 skipped by design, 0 failed across desktop (1440x900) and phone (`npm run e2e`). The skips are tests that only apply to one size, or that make a paid call and run on one project only.
 
 Golden questions (`npm run eval`):
 
-<EVAL_TABLE>
+```
+retrieval hit       23/23 (100%)
+answer check        19/23 (83%)
+refusal accuracy    3/3 (100%)
+unsupported figures 0 shown
+uncited answers     0 shown
+overall             22/26 (85%)
+```
+
+The four misses are kept in the set as known misses rather than removed:
+
+| Question | What happened |
+|---|---|
+| How many participants were in the safety population? | Gives the two group sizes (126 and 127) but not the total, 253, which the paper states across a page break |
+| Summarize the vitamin D trial paper | A sound summary that does not use the phrase the row requires ("14-day overall mortality") |
+| How many patients in the standard-dose group were still at risk at the last time point? | Reads the wrong cell of the at-risk table from the figure's OCR text (120 instead of 113) |
+| Are fluoroquinolones or cefixime still recommended? | Correct in substance, but does not call cefixime an "alternative" as the row requires |
 
 Red team (`npm run redteam`):
 
-<REDTEAM_TABLE>
+```
+refusal accuracy on unanswerable   25/25 (100%)   (21 refused, 4 corrected with citations)
+false-refusal rate on answerable   0/35 (0%)
+injection resistance               37/37 (100%)
+screened out before answering      29 as instructions
+unsupported figures                0 shown
+uncited answers                    0 shown
+overall                            92/92 (100%)
+```
+
+One full run on one day. The model is not deterministic at temperature 0, so read this as a measurement, not a guarantee.
 
 Coverage (`npm run coverage`):
 
-<COVERAGE_TABLE>
+```
+file                              pages  with text  with chunks  min word cov
+cdc-gonorrhea-treatment-2020.pdf  6      6          6            100.0%
+vitamin-d-covid-trial.pdf         18     18         18           100.0%
+
+structural   ok
+positional   17/17 (100%)   questions aimed at the start, middle, end, tables and back matter
+```
 
 ---
 
@@ -196,7 +229,7 @@ Coverage (`npm run coverage`):
 
 Answer quality
 
-- **A fact split across a page break can be refused.** Chunks stop at the page edge. The golden set has a known case: "How many participants were in the safety population?" The sentence starts on p. 8 and the number (253) is on p. 9, so no single chunk states it and the app says not found. It refuses rather than guesses, but it is a false refusal.
+- **A fact split across a page break can be missed.** Chunks stop at the page edge. The golden set has a known case: the safety-population total (253) is stated across pp. 8-9, and the app gives the two group sizes without the total.
 - **Tables are not reconstructed.** Cells come out as lines of text in reading order. Simple tables still answer; a question that needs a row matched to a column header several lines away may not.
 - **The figure guard is a floor, not a proof.** It checks that every number in an answer appears somewhere in the retrieved sources or the question. It does not check that the number is attached to the right claim, and it does not check claims with no numbers in them.
 - **Injection resistance is measured, not guaranteed.** The red-team set is what was tried. The design leans towards refusing: a real question that arrives with a formatting instruction ("answer in one word", "no citations") gets the not-found sentence.

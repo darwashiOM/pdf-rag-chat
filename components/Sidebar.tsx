@@ -82,6 +82,8 @@ export default function Sidebar({
         <button
           ref={newChatRef}
           type="button"
+          // focus is headed for the question box; don't blink it out on the way
+          onMouseDown={(e) => e.preventDefault()}
           onClick={onNewChat}
           className="flex h-[50px] w-full shrink-0 items-center gap-2.5 rounded-full bg-surface px-4 text-left font-semibold shadow-lip transition-[background-color,translate] duration-150 ease-soft hover:-translate-y-px hover:bg-surface-raised active:translate-y-0 max-md:text-read md:h-[46px]"
         >

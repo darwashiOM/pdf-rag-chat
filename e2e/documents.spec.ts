@@ -1,20 +1,68 @@
 import { readFile } from 'node:fs/promises'
 import path from 'node:path'
 import { expect, test } from '@playwright/test'
-import { CDC, INGEST, VITD, docRow, fileInput, openDocs, watchUploads } from './helpers'
+import { CDC, INGEST, VITD, docRow, fileInput, openDocs, sessionSettled, watchUploads } from './helpers'
 
-test('lists both samples as ready, marked as samples, with no remove control', async ({ page }) => {
+test('lists both samples as ready and marked as samples', async ({ page }) => {
   await page.goto('/')
   await openDocs(page)
 
   for (const name of [CDC, VITD]) {
     const row = docRow(page, name)
     // only ready documents get an open button and a page count
-    await expect(row.getByRole('button', { name })).toBeVisible()
+    await expect(row.getByRole('button', { name, exact: true })).toBeVisible()
     await expect(row).toContainText(/\d+ pages?/)
     await expect(row.getByText('Sample', { exact: true })).toBeVisible()
-    await expect(row.getByRole('button', { name: /Remove/ })).toHaveCount(0)
   }
+})
+
+test('a removed sample leaves only this browser and can be restored', async ({ page, browser }) => {
+  await page.goto('/')
+  await openDocs(page)
+  const restore = page.getByRole('button', { name: 'Restore sample documents' })
+  await expect(docRow(page, VITD)).toBeVisible()
+  await sessionSettled(page)
+  await expect(restore).toHaveCount(0)
+
+  await docRow(page, VITD).getByRole('button', { name: `Remove ${VITD}` }).click()
+  await expect(docRow(page, VITD)).toContainText('You can restore it any time.')
+  await docRow(page, VITD).getByRole('button', { name: 'Remove', exact: true }).click()
+  await expect(docRow(page, VITD)).toHaveCount(0)
+  await expect(docRow(page, CDC)).toBeVisible()
+
+  await test.step('still gone after a reload, still there for everyone else', async () => {
+    await page.reload()
+    await openDocs(page)
+    await expect(docRow(page, CDC)).toBeVisible()
+    await expect(docRow(page, VITD)).toHaveCount(0)
+
+    const other = await browser.newContext()
+    const { documents } = (await (await other.request.get('http://localhost:3000/api/documents')).json()) as {
+      documents: { filename: string }[]
+    }
+    await other.close()
+    expect(documents.map((d) => d.filename)).toContain(VITD)
+  })
+
+  await restore.click()
+  await expect(docRow(page, VITD).getByText('Sample', { exact: true })).toBeVisible()
+  await expect(restore).toHaveCount(0)
+})
+
+test('an unchanged sample is caught as a duplicate and never uploaded', async ({ page }) => {
+  // hashing and asking the server "do I have this?" is fine; sending the file is not
+  const uploads = watchUploads(page, { check: false })
+  await page.goto('/')
+  await openDocs(page)
+  await expect(docRow(page, VITD)).toBeVisible()
+
+  const original = await readFile(path.join(__dirname, '..', 'samples', VITD))
+  await fileInput(page).setInputFiles({ name: VITD, mimeType: 'application/pdf', buffer: original })
+
+  // the note lands on the existing row and the upload row goes away
+  await expect(docRow(page, VITD).filter({ hasText: 'Already in your list.' })).toBeVisible({ timeout: 30_000 })
+  await expect(docRow(page, VITD)).toHaveCount(1)
+  expect(uploads).toEqual([])
 })
 
 test('uploads a PDF, lists it as removable, then removes it', async ({ page }, testInfo) => {
@@ -26,13 +74,7 @@ test('uploads a PDF, lists it as removable, then removes it', async ({ page }, t
 
   await page.goto('/')
   await openDocs(page)
-
-  await test.step('the untouched sample is caught as a duplicate', async () => {
-    await fileInput(page).setInputFiles({ name: VITD, mimeType: 'application/pdf', buffer: original })
-    // the note lands on the existing row and the upload row goes away
-    await expect(docRow(page, VITD).filter({ hasText: 'Already in your list.' })).toBeVisible({ timeout: 30_000 })
-    await expect(docRow(page, VITD)).toHaveCount(1)
-  })
+  await sessionSettled(page)
 
   // a trailing comment changes the hash without changing the document
   const buffer = Buffer.concat([original, Buffer.from(`\n% e2e ${Date.now()}\n`)])
@@ -43,7 +85,7 @@ test('uploads a PDF, lists it as removable, then removes it', async ({ page }, t
   try {
     await expect(remove).toBeVisible(INGEST)
     await expect(row.getByRole('button', { name, exact: true })).toBeVisible(INGEST)
-    await expect(row).toContainText(/\d+ pages?/)
+    await expect(row).toContainText(/\d+ pages?, your upload/)
     await expect(row.getByText('Sample', { exact: true })).toHaveCount(0)
   } finally {
     // don't leave it behind if ingest failed halfway

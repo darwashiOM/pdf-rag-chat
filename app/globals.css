@@ -182,6 +182,65 @@
       background-position: 0 0;
     }
   }
+
+  /* upload rows (documents): open into place, close away, creep while the server reads, sheen on the bar */
+  --animate-row-in: row-in 0.28s var(--ease-soft);
+  --animate-row-out: row-out 0.24s var(--ease-soft) forwards;
+  --animate-creep: creep 45s cubic-bezier(0.1, 0.6, 0.2, 1) forwards;
+  --animate-sheen: sheen 1.5s ease-in-out infinite;
+  --animate-fade-in: veil-in 0.25s ease-out;
+  @keyframes row-in {
+    from {
+      max-height: 0;
+      min-height: 0;
+      margin-top: 0;
+      padding-block: 0;
+      opacity: 0;
+      clip-path: inset(0);
+    }
+    55% {
+      opacity: 1;
+    }
+    to {
+      max-height: 120px;
+      clip-path: inset(0);
+    }
+  }
+  @keyframes row-out {
+    from {
+      max-height: 120px;
+      clip-path: inset(0);
+    }
+    to {
+      max-height: 0;
+      min-height: 0;
+      margin-top: 0;
+      padding-block: 0;
+      opacity: 0;
+      clip-path: inset(0);
+    }
+  }
+  --animate-bar-out: bar-out 0.3s var(--ease-soft) 0.5s forwards;
+  @keyframes bar-out {
+    to {
+      height: 0;
+      margin-top: -10px;
+      opacity: 0;
+    }
+  }
+  @keyframes creep {
+    to {
+      width: 94%;
+    }
+  }
+  @keyframes sheen {
+    from {
+      translate: -100% 0;
+    }
+    to {
+      translate: 100% 0;
+    }
+  }
 }
 
 /*

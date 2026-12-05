@@ -17,8 +17,10 @@ type LocalItem = {
   id: string
   name: string
   file: File | null // null when the file was rejected before upload
-  phase: 'uploading' | 'processing' | 'failed'
+  // leaving = closing away because the same file is already listed
+  phase: 'checking' | 'uploading' | 'processing' | 'done' | 'leaving' | 'failed'
   pct: number
+  slow?: boolean // been reading a while, show the hint
   error?: string
   serverId?: string // failed row the server kept for this attempt
 }
@@ -82,6 +84,7 @@ function dragVerdict(dt: DataTransfer): 'over' | 'reject' {
 type Props = {
   docs: DocumentRow[] | null
   loadError: string | null
+  hiddenSamples: number // samples this browser removed
   refresh: () => Promise<DocumentRow[] | null>
   onOpenDoc: (doc: DocumentRow) => void
 }
@@ -100,7 +103,7 @@ const DROP_TONE: Record<DragPhase, string> = {
   reject: 'md:border-danger md:bg-danger-wash',
 }
 
-export default function DocumentPanel({ docs, loadError, refresh, onOpenDoc }: Props) {
+export default function DocumentPanel({ docs, loadError, hiddenSamples, refresh, onOpenDoc }: Props) {
   const [items, setItems] = useState<LocalItem[]>([])
   const [notes, setNotes] = useState<Record<string, string>>({})
   const [confirming, setConfirming] = useState<string | null>(null)
@@ -109,6 +112,8 @@ export default function DocumentPanel({ docs, loadError, refresh, onOpenDoc }: P
   const [phase, setPhase] = useState<DragPhase>('idle')
   const [dropCount, setDropCount] = useState(0)
   const [refreshing, setRefreshing] = useState(false)
+  const [restoring, setRestoring] = useState(false)
+  const [restoreError, setRestoreError] = useState<string | null>(null)
   const [announce, setAnnounce] = useState('')
   const inputRef = useRef<HTMLInputElement>(null)
   const uploadRef = useRef<HTMLButtonElement>(null)
@@ -133,15 +138,16 @@ export default function DocumentPanel({ docs, loadError, refresh, onOpenDoc }: P
         ...m,
         [docId]: sameName ? 'Already in your list.' : `Already in your list. ${name} is the same file.`,
       }))
-      setItems((items) => items.filter((it) => it.id !== id))
+      patch(id, { phase: 'leaving' })
+      setTimeout(() => setItems((items) => items.filter((it) => it.id !== id)), 240)
       setAnnounce(`${name} is already in your list.`)
     },
-    [refresh],
+    [refresh, patch],
   )
 
   const run = useCallback(
     async (id: string, file: File) => {
-      patch(id, { phase: 'uploading', pct: 0, error: undefined, serverId: undefined })
+      patch(id, { phase: 'checking', pct: 0, slow: false, error: undefined, serverId: undefined })
 
       const existing = await findExisting(file)
       if (existing) return alreadyHere(id, file.name, existing)
@@ -152,7 +158,7 @@ export default function DocumentPanel({ docs, loadError, refresh, onOpenDoc }: P
           access: 'public',
           handleUploadUrl: '/api/upload',
           contentType: 'application/pdf',
-          onUploadProgress: (e) => patch(id, { pct: Math.round(e.percentage) }),
+          onUploadProgress: (e) => patch(id, { phase: 'uploading', pct: Math.round(e.percentage) }),
         })
         url = blob.url
       } catch {
@@ -164,7 +170,10 @@ export default function DocumentPanel({ docs, loadError, refresh, onOpenDoc }: P
         return
       }
 
-      patch(id, { phase: 'processing' })
+      patch(id, { phase: 'processing', pct: 100 })
+      setTimeout(() => {
+        setItems((list) => list.map((it) => (it.id === id && it.phase === 'processing' ? { ...it, slow: true } : it)))
+      }, 8000)
       const before = new Set(docsRef.current.map((d) => d.id))
 
       let error: string
@@ -189,8 +198,12 @@ export default function DocumentPanel({ docs, loadError, refresh, onOpenDoc }: P
             }))
           }
           await refresh()
-          setItems((list) => list.filter((it) => it.id !== id))
           setAnnounce(`${file.name} is ready.`)
+          const drop = () => setItems((list) => list.filter((it) => it.id !== id))
+          if (!body?.documentId) return drop()
+          // hold the tick over the real row for a beat, then let the real row show
+          patch(id, { phase: 'done', serverId: body.documentId })
+          setTimeout(drop, 1300)
           return
         }
         error = await readError(res, "This PDF couldn't be processed. Try again.")
@@ -220,7 +233,7 @@ export default function DocumentPanel({ docs, loadError, refresh, onOpenDoc }: P
         const id = `local-${nextId.current++}`
         return reason
           ? { id, name: file.name, file: null, phase: 'failed', pct: 0, error: reason }
-          : { id, name: file.name, file, phase: 'uploading', pct: 0 }
+          : { id, name: file.name, file, phase: 'checking', pct: 0 }
       })
       setItems((list) => [...added, ...list])
       // an "Already in your list." from the last add has done its job
@@ -377,6 +390,30 @@ export default function DocumentPanel({ docs, loadError, refresh, onOpenDoc }: P
     })
   }
 
+  async function restoreSamples() {
+    setRestoring(true)
+    setRestoreError(null)
+    try {
+      const res = await fetch('/api/documents/restore', { method: 'POST' })
+      if (!res.ok) throw new Error(await readError(res, "Couldn't restore the sample documents. Try again."))
+      await refresh()
+      setAnnounce('Sample documents restored.')
+      // the button is gone, so don't leave keyboard focus on nothing
+      uploadRef.current?.focus()
+    } catch (e) {
+      const fromServer = e instanceof Error && !(e instanceof TypeError)
+      setRestoreError(
+        fromServer
+          ? (e as Error).message
+          : offline()
+            ? "You're offline. Reconnect and try again."
+            : "Couldn't restore the sample documents. Try again.",
+      )
+    } finally {
+      setRestoring(false)
+    }
+  }
+
   async function manualRefresh() {
     setRefreshing(true)
     await refresh()
@@ -391,6 +428,7 @@ export default function DocumentPanel({ docs, loadError, refresh, onOpenDoc }: P
     .sort((a, b) => Number(a.sample) - Number(b.sample))
   const anyProcessing = rows.some((d) => d.status === 'processing')
   const empty = docs !== null && rows.length === 0 && items.length === 0
+  const canRestore = docs !== null && hiddenSamples > 0
   const dragging = phase !== 'idle'
 
   return (
@@ -415,7 +453,7 @@ export default function DocumentPanel({ docs, loadError, refresh, onOpenDoc }: P
             e.target.value = ''
           }}
         />
-        <Button ref={uploadRef} onClick={() => inputRef.current?.click()} className="w-full">
+        <Button ref={uploadRef} onClick={() => inputRef.current?.click()} className="w-full active:!scale-[0.96]">
           <UploadIcon className={dragging && phase !== 'reject' ? 'md:animate-nudge' : 'md:group-hover/drop:animate-nudge'} />
           Upload PDFs
         </Button>
@@ -485,21 +523,37 @@ export default function DocumentPanel({ docs, loadError, refresh, onOpenDoc }: P
         )}
 
         <ul aria-label="Documents">
-          {items.map((it) =>
-            it.phase === 'failed' ? (
-              <li key={it.id} className={`${ROW} mt-1 !items-start bg-danger-wash`}>
-                <Tile tone="failed" />
+          {items.map((it) => {
+            const failed = it.phase === 'failed'
+            const done = it.phase === 'done'
+            return (
+              <li
+                key={it.id}
+                className={`${ROW} ${it.phase === 'leaving' ? 'animate-row-out' : 'animate-row-in'} ${
+                  failed ? 'mt-1 !items-start bg-danger-wash' : ''
+                }`}
+              >
+                <Tile tone={failed ? 'failed' : done ? 'done' : 'busy'} />
                 <div className="min-w-0 self-center">
                   <p className={`${NAME} truncate`} title={it.name}>
                     {it.name}
                   </p>
-                  <p className={`${META} text-danger`}>{it.error}</p>
+                  {failed ? (
+                    <p className={`${META} animate-fade-in text-danger`}>{it.error}</p>
+                  ) : (
+                    <p className={`${META} text-ink-subtle tabular-nums`}>{STAGE[it.phase] ?? `Uploading ${it.pct}%`}</p>
+                  )}
+                  {it.phase === 'processing' && it.slow && (
+                    <p className={`${META} animate-row-in text-ink-subtle`}>Large or scanned files take a little longer</p>
+                  )}
                 </div>
-                <IconButton label={`Dismiss ${it.name}`} onClick={() => dismiss(it)}>
-                  <XIcon />
-                </IconButton>
-                {it.file && (
-                  <div className="col-[2/4] -mt-2.5">
+                {failed && (
+                  <IconButton label={`Dismiss ${it.name}`} onClick={() => dismiss(it)}>
+                    <XIcon />
+                  </IconButton>
+                )}
+                {failed && it.file && (
+                  <div className="col-[2/4] -mt-2.5 animate-fade-in">
                     <button
                       type="button"
                       onClick={() => retry(it)}
@@ -510,35 +564,32 @@ export default function DocumentPanel({ docs, loadError, refresh, onOpenDoc }: P
                     </button>
                   </div>
                 )}
-              </li>
-            ) : (
-              <li key={it.id} className={ROW}>
-                <Tile tone="busy" />
-                <div className="min-w-0">
-                  <p className={`${NAME} truncate`} title={it.name}>
-                    {it.name}
-                  </p>
-                  <p className={`${META} text-ink-subtle tabular-nums`}>
-                    {it.phase === 'uploading' ? `Uploading… ${it.pct}%` : 'Reading pages… long files can take a minute.'}
-                  </p>
-                </div>
-                {it.phase === 'uploading' ? (
+                {!failed && (
+                  // one bar the whole way: check, real upload bytes, then a slow creep while the server reads
                   <div
                     role="progressbar"
                     aria-label={`Uploading ${it.name}`}
                     aria-valuemin={0}
                     aria-valuemax={100}
-                    aria-valuenow={it.pct}
-                    className={BAR}
+                    aria-valuenow={it.phase === 'uploading' ? it.pct : undefined}
+                    aria-valuetext={STAGE[it.phase] ?? `Uploading ${it.pct}%`}
+                    className={`${BAR} ${done ? 'animate-bar-out' : ''}`}
                   >
-                    <span className="block h-full rounded-full bg-accent transition-[width] duration-200" style={{ width: `${it.pct}%` }} />
+                    <span
+                      className={`relative block h-full overflow-hidden rounded-full bg-accent transition-[width] duration-300 ease-soft ${
+                        it.phase === 'processing' ? 'animate-creep' : ''
+                      }`}
+                      style={{ width: `${fillPct(it)}%` }}
+                    >
+                      {(it.phase === 'checking' || it.phase === 'processing') && (
+                        <span className="absolute inset-0 animate-sheen bg-linear-to-r from-transparent via-white/45 to-transparent" />
+                      )}
+                    </span>
                   </div>
-                ) : (
-                  <BusyBar />
                 )}
               </li>
-            ),
-          )}
+            )
+          })}
 
           {rows.map((doc) => {
             const isConfirming = confirming === doc.id
@@ -576,7 +627,11 @@ export default function DocumentPanel({ docs, loadError, refresh, onOpenDoc }: P
                     </p>
                   )}
                   {isConfirming ? (
-                    <p className={`${META} text-danger`}>Remove this from your list?</p>
+                    <p className={`${META} text-danger`}>
+                      {doc.sample
+                        ? 'Remove this sample from your library? You can restore it any time.'
+                        : 'Remove this from your list?'}
+                    </p>
                   ) : (
                     <>
                       {doc.status === 'ready' && (
@@ -591,7 +646,7 @@ export default function DocumentPanel({ docs, loadError, refresh, onOpenDoc }: P
                     </>
                   )}
                 </div>
-                {!doc.sample && !isConfirming && (
+                {!isConfirming && (
                   <IconButton label={`Remove ${doc.filename}`} data-remove={doc.id} onClick={() => setConfirming(doc.id)}>
                     <TrashIcon />
                   </IconButton>
@@ -628,6 +683,24 @@ export default function DocumentPanel({ docs, loadError, refresh, onOpenDoc }: P
             )
           })}
         </ul>
+
+        {canRestore && (
+          <div className="mt-1 pl-2">
+            <button
+              type="button"
+              onClick={restoreSamples}
+              disabled={restoring}
+              className={`${ROW_ACTION} -ml-2.5 text-ink-muted hover:bg-canvas-deep hover:text-ink`}
+            >
+              {restoring ? 'Restoring…' : 'Restore sample documents'}
+            </button>
+            {restoreError && (
+              <p role="alert" className="text-note text-danger">
+                {restoreError}
+              </p>
+            )}
+          </div>
+        )}
       </div>
     </div>
   )
@@ -637,6 +710,22 @@ function readyMeta(doc: DocumentRow) {
   const pages = doc.pageCount ? `${doc.pageCount} ${doc.pageCount === 1 ? 'page' : 'pages'}` : ''
   if (doc.sample) return pages || 'Ready'
   return pages ? `${pages}, your upload` : 'Your upload'
+}
+
+// uploading isn't here, it carries the percent
+const STAGE: Partial<Record<LocalItem['phase'], string>> = {
+  checking: 'Checking…',
+  processing: 'Reading pages…',
+  done: 'Ready',
+  leaving: 'Already in your list.',
+}
+
+// only ever moves forward: check, then upload bytes up to 70, the rest is the server reading
+function fillPct(it: LocalItem) {
+  if (it.phase === 'checking') return 6
+  if (it.phase === 'uploading') return 10 + Math.round(it.pct * 0.6)
+  if (it.phase === 'processing') return 70
+  return 100
 }
 
 const BAR = 'col-[2/4] -mt-0.5 h-[5px] overflow-hidden rounded-full bg-canvas-deep'
@@ -654,13 +743,19 @@ const TILE = {
   ready: 'bg-accent-soft text-accent',
   busy: 'bg-surface',
   failed: 'bg-danger-soft text-danger',
+  done: 'bg-accent-soft text-accent',
 }
 
 function Tile({ tone }: { tone: keyof typeof TILE }) {
   return (
-    <span className={`grid size-[38px] place-items-center rounded-tile md:size-[34px] ${TILE[tone]}`}>
+    <span className={`grid size-[38px] place-items-center rounded-tile transition-colors duration-200 md:size-[34px] ${TILE[tone]}`}>
       {tone === 'ready' && <DocIcon />}
       {tone === 'failed' && <AlertIcon />}
+      {tone === 'done' && (
+        <svg viewBox="0 0 18 18" aria-hidden="true" className="size-[18px] animate-pop" fill="none" stroke="currentColor" strokeWidth={2.2} strokeLinecap="round" strokeLinejoin="round">
+          <path d="M4 9.5l3.2 3.2L14 5.8" />
+        </svg>
+      )}
       {tone === 'busy' && (
         <span aria-hidden="true" className="size-[18px] animate-ring rounded-full border-[2.5px] border-accent-soft border-t-accent" />
       )}

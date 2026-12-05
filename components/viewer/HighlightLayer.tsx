@@ -49,6 +49,8 @@ export default function HighlightLayer({ rects, fallback, pulse, width }: Props)
           <span
             key={i}
             ref={i === 0 ? firstRef : undefined}
+            // hook for the e2e tests
+            data-highlight
             className={`absolute rounded-sm ${
               fallback
                 ? 'bg-highlight-soft/80'
