@@ -19,6 +19,32 @@ export const STARTERS: { question: string; file: string }[] = [
   },
 ]
 
+// last resort, for when the documents in the list don't bring three questions of their own
+export const GENERIC = [
+  'What are the main recommendations?',
+  'What treatment and dose are recommended, and for whom?',
+  "What alternatives are given when the first choice can't be used?",
+]
+
+type Listed = { filename: string; sample: boolean; status: string; createdAt: string; suggestedQuestions?: string[] }
+
+// always three cards: the visitor's own uploads first (newest first, one question from each
+// before a second from any), then the samples' curated questions, then the generic ones
+export function pickStarters(docs: Listed[]): string[] {
+  const ready = docs.filter((d) => d.status === 'ready')
+  const own = ready
+    .filter((d) => !d.sample)
+    .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+    .map((d) => d.suggestedQuestions ?? [])
+  const rounds = Math.max(0, ...own.map((q) => q.length))
+  const generated = Array.from({ length: rounds }, (_, i) => own.flatMap((q) => q.slice(i, i + 1))).flat()
+
+  const samples = new Set(ready.filter((d) => d.sample).map((d) => d.filename))
+  const curated = STARTERS.filter((s) => samples.has(s.file)).map((s) => s.question)
+
+  return [...new Set([...generated, ...curated, ...GENERIC])].slice(0, 3)
+}
+
 export type StoredStarter = { question: string; answer: string; sources: Source[] }
 
 // why this answer can't be stored, or null if it can. a starter has to be answerable

@@ -50,3 +50,6 @@ create table if not exists starter_answers (
   sources jsonb not null,
   created_at timestamptz not null default now()
 );
+
+-- three questions an upload can answer, written at ingest for the "try a question" cards
+alter table documents add column if not exists suggested_questions jsonb;

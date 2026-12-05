@@ -5,6 +5,7 @@ import { deleteBlob, unhideSample } from '@/lib/documents'
 import { embedTexts } from '@/lib/embed'
 import { sha256Hex } from '@/lib/hash'
 import { extractPages } from '@/lib/pdf/extract'
+import { suggestQuestions } from '@/lib/suggest'
 import { IngestError, type Chunk } from '@/lib/types'
 
 const BATCH = 100
@@ -148,8 +149,13 @@ export async function ingestDocument(input: {
       await insertChunks(documentId, batch, embeddings)
     }
 
+    // samples have their curated starters, so only uploads get these
+    const questions = sessionId ? await suggestQuestions(filename, chunks.map((c) => c.content)) : null
+
     await sql`
-      update documents set status = 'ready', page_count = ${totalPages}, error = null
+      update documents
+      set status = 'ready', page_count = ${totalPages}, error = null,
+        suggested_questions = ${questions ? JSON.stringify(questions) : null}::jsonb
       where id = ${documentId}
     `
     return { documentId, pages: totalPages, chunks: chunks.length, skipped, duplicate: false }

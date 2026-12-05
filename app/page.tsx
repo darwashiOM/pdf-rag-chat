@@ -10,6 +10,7 @@ import Sidebar, { type SidebarView } from '@/components/Sidebar'
 import IconButton from '@/components/ui/IconButton'
 import { StatusPill } from '@/components/ui/Pill'
 import { Skeleton, SkeletonLine } from '@/components/ui/Skeleton'
+import { pickStarters } from '@/lib/starters'
 import type { ChatMessage, DocumentRow, Source } from '@/lib/types'
 
 function useMediaQuery(query: string): boolean {
@@ -231,10 +232,8 @@ export default function Home() {
   const processingCount = docs?.filter((d) => d.status === 'processing').length ?? 0
   const totalCount = docs?.length ?? 0
   const docIds = useMemo(() => (docs ? new Set(docs.map((d) => d.id)) : null), [docs])
-  const sampleNames = useMemo(
-    () => (docs ?? []).filter((d) => d.sample && d.status === 'ready').map((d) => d.filename),
-    [docs],
-  )
+  const sampleCount = docs?.filter((d) => d.sample && d.status === 'ready').length ?? 0
+  const starters = useMemo(() => pickStarters(docs ?? []), [docs])
 
   const docsStatus =
     docs === null
@@ -389,7 +388,8 @@ export default function Home() {
               loadError={loadError}
               readyCount={readyCount}
               processingCount={processingCount}
-              sampleNames={sampleNames}
+              sampleCount={sampleCount}
+              starters={starters}
               docIds={docIds}
               activeCite={viewer?.cite ?? null}
               onOpenCitation={openCitation}

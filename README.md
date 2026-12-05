@@ -174,7 +174,7 @@ Open http://localhost:3000. The two samples should be listed as ready, and the s
 
 From the final runs before submission, on `gpt-4.1-mini`.
 
-Unit tests: 356 passing in 20 files (`npm test`, offline)
+Unit tests: 374 passing in 21 files (`npm test`, offline)
 
 End to end: 30 passed, 4 skipped by design, 0 failed across desktop (1440x900) and phone (`npm run e2e`). The skips are tests that only apply to one size, or that make a paid call and run on one project only.
 

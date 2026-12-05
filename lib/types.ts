@@ -62,6 +62,8 @@ export type DocumentRow = {
   createdAt: string
   sample: boolean
   contentHash: string | null
+  // questions this upload can answer, written at ingest. empty for samples and older uploads
+  suggestedQuestions: string[]
 }
 
 // final = the checked answer, sent only when it differs from the text that streamed

@@ -52,7 +52,8 @@ type Props = {
   loadError: string | null
   readyCount: number
   processingCount: number
-  sampleNames: string[]
+  sampleCount: number
+  starters: string[]
   docIds: Set<string> | null // null until the list has loaded
   // the citation the viewer is showing, if any
   activeCite: { chunkId: string; n: number } | null
@@ -72,7 +73,8 @@ export default function Chat({
   loadError,
   readyCount,
   processingCount,
-  sampleNames,
+  sampleCount,
+  starters,
   docIds,
   activeCite,
   onOpenCitation,
@@ -330,7 +332,8 @@ export default function Chat({
                   loadError={loadError}
                   readyCount={readyCount}
                   processingCount={processingCount}
-                  sampleNames={sampleNames}
+                  sampleCount={sampleCount}
+                  starters={starters}
                   onOpenDocs={onOpenDocs}
                   onRefreshDocs={onRefreshDocs}
                   onPick={pick}

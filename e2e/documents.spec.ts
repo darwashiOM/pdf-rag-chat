@@ -60,7 +60,8 @@ test('an unchanged sample is caught as a duplicate and never uploaded', async ({
   await fileInput(page).setInputFiles({ name: VITD, mimeType: 'application/pdf', buffer: original })
 
   // the note lands on the existing row and the upload row goes away
-  await expect(docRow(page, VITD).filter({ hasText: 'Already in your list.' })).toBeVisible({ timeout: 30_000 })
+  // .first(): for a moment the temporary row and the existing one both carry the note
+  await expect(docRow(page, VITD).filter({ hasText: 'Already in your list.' }).first()).toBeVisible({ timeout: 30_000 })
   // the temporary row folds away with an animation, so give it time
   await expect(docRow(page, VITD)).toHaveCount(1, { timeout: 30_000 })
   expect(uploads).toEqual([])

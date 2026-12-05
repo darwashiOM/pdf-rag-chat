@@ -12,6 +12,7 @@ type Row = {
   created_at: Date | string
   session_id: string | null
   content_hash: string | null
+  suggested_questions: unknown
 }
 
 const STALE_MS = 10 * 60 * 1000
@@ -29,6 +30,9 @@ function toDocument(r: Row): DocumentRow {
     createdAt: new Date(r.created_at).toISOString(),
     sample: r.session_id === null,
     contentHash: r.content_hash,
+    suggestedQuestions: Array.isArray(r.suggested_questions)
+      ? r.suggested_questions.filter((q): q is string => typeof q === 'string')
+      : [],
   }
 }
 
@@ -36,7 +40,7 @@ function toDocument(r: Row): DocumentRow {
 export async function listDocuments(sessionId?: string): Promise<DocumentRow[]> {
   const all = sessionId === undefined
   const rows = (await sql`
-    select id, filename, blob_url, page_count, status, error, created_at, session_id, content_hash
+    select id, filename, blob_url, page_count, status, error, created_at, session_id, content_hash, suggested_questions
     from documents
     where ${all} or session_id = ${sessionId ?? null}
       or (session_id is null and not exists (
@@ -51,7 +55,7 @@ export async function listDocuments(sessionId?: string): Promise<DocumentRow[]> 
 // failed uploads don't count, and neither does a 'processing' row old enough to be a crashed ingest.
 export async function findDuplicate(hash: string, sessionId: string | null): Promise<DocumentRow | null> {
   const rows = (await sql`
-    select id, filename, blob_url, page_count, status, error, created_at, session_id, content_hash
+    select id, filename, blob_url, page_count, status, error, created_at, session_id, content_hash, suggested_questions
     from documents
     where content_hash = ${hash}
       and (session_id is null or session_id = ${sessionId})

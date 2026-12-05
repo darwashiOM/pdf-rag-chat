@@ -1,13 +1,6 @@
-import { STARTERS } from '@/lib/starters'
+import { useState } from 'react'
 import { RightIcon } from '../icons'
 import Button from '../ui/Button'
-
-// for when none of the samples are in the list
-const GENERIC = [
-  'What are the main recommendations?',
-  'What treatment and dose are recommended, and for whom?',
-  "What alternatives are given when the first choice can't be used?",
-]
 
 const TITLE = 'max-w-[14ch] text-[28px] leading-[1.12] font-bold tracking-[-0.022em] text-balance md:text-display'
 const LEDE = 'mt-3 max-w-[44ch] text-read text-ink-muted text-pretty'
@@ -20,7 +13,8 @@ type Props = {
   loadError: string | null
   readyCount: number
   processingCount: number
-  sampleNames: string[]
+  sampleCount: number
+  starters: string[]
   onOpenDocs: () => void
   onRefreshDocs: () => void
   onPick: (question: string) => void
@@ -31,7 +25,8 @@ export default function EmptyState({
   loadError,
   readyCount,
   processingCount,
-  sampleNames,
+  sampleCount,
+  starters,
   onOpenDocs,
   onRefreshDocs,
   onPick,
@@ -92,9 +87,6 @@ export default function EmptyState({
     )
   }
 
-  const sampleCount = sampleNames.length
-  const forSamples = STARTERS.filter((s) => sampleNames.includes(s.file)).map((s) => s.question)
-  const starters = forSamples.length > 0 ? forSamples : GENERIC
   const sampleNote =
     sampleCount === 0
       ? ''
@@ -114,20 +106,29 @@ export default function EmptyState({
         Anything you upload is private to this browser.
       </p>
       <h3 className="mt-[30px] mb-2.5 text-note font-semibold text-ink-subtle">Try a question</h3>
-      <ul className="flex flex-col gap-2">
-        {starters.map((q) => (
-          <li key={q}>
-            <button
-              type="button"
-              onClick={() => onPick(q)}
-              className="flex min-h-[54px] w-full items-center gap-3.5 rounded-card bg-canvas py-2.5 pr-3.5 pl-[18px] text-left text-lead leading-[1.4] transition-[background-color,translate] duration-150 ease-soft hover:translate-x-[3px] hover:bg-accent-soft"
-            >
-              <span className="min-w-0 break-words">{q}</span>
-              <RightIcon className="ml-auto shrink-0 text-accent" />
-            </button>
-          </li>
-        ))}
-      </ul>
+      <StarterCards starters={starters} onPick={onPick} />
     </div>
+  )
+}
+
+function StarterCards({ starters, onPick }: { starters: string[]; onPick: (question: string) => void }) {
+  // what the page opened with shows straight away; a card that changes later (an upload finished) fades in
+  const [opened] = useState(starters)
+  return (
+    <ul className="flex flex-col gap-2">
+      {starters.map((q, i) => (
+        // keyed by slot too, so a card that moves down fades with the rest instead of jumping
+        <li key={`${i}:${q}`} className={opened[i] === q ? undefined : 'animate-fade-in'}>
+          <button
+            type="button"
+            onClick={() => onPick(q)}
+            className="flex min-h-[54px] w-full items-center gap-3.5 rounded-card bg-canvas py-2.5 pr-3.5 pl-[18px] text-left text-lead leading-[1.4] transition-[background-color,translate] duration-150 ease-soft hover:translate-x-[3px] hover:bg-accent-soft"
+          >
+            <span className="min-w-0 break-words">{q}</span>
+            <RightIcon className="ml-auto shrink-0 text-accent" />
+          </button>
+        </li>
+      ))}
+    </ul>
   )
 }
