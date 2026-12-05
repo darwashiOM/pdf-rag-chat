@@ -1,0 +1,252 @@
+@import "tailwindcss";
+
+/*
+  Clinic tokens (from .scratch/looks/4). Build from these, not raw hex.
+
+  colour   canvas / canvas-deep        page behind the panes; hover + tracks on it
+           surface / surface-raised    chat pane, pills on canvas; pure white for hover + the pdf page
+           warm / warm-deep            viewer pane, question bubble, long-chat notice; hover + Sample tag
+           ink / ink-muted / ink-subtle           text, strongest to quietest
+           ink-warm / ink-warm-muted   text on warm
+           accent / accent-strong / on-accent     forest buttons, their hover, text on them
+           accent-soft / accent-line   sage tiles + resting citation; its hover, soft borders
+           highlight / highlight-soft / highlight-wash   coral: active citation, caret; marked sentence; active source row
+           danger / danger-soft / danger-wash     failed text; failed icon tile; failed row
+           line / line-dashed          hairlines; the drop zone dash
+           ok                          ready dot
+           scrim                       behind sheets
+  type     font-sans (Figtree). text-micro 12.5 / note 13 / ui 14 / body 15 / read 16 / title 20 / display 34
+  radius   rounded-pane 30 / field 28 / drop 22 / bubble 22 / card 18 / row 14 / tile 11 / page 6; pills are rounded-full
+  shadow   shadow-lip (pill sitting on canvas) / shadow-page (pdf page) / shadow-float (overlay panes)
+  motion   ease-soft; duration-150 for hover, duration-200 for panels
+           animate-ring / fill / caret / nudge / march / fall / glow / veil-in
+  layout   app-shell, pt-safe / pb-safe / px-safe, scroll-soft
+*/
+@theme static {
+  --color-canvas: #eaf0e6;
+  --color-canvas-deep: #dce6d8;
+  --color-surface: #fefefb;
+  --color-surface-raised: #ffffff;
+  --color-warm: #f4ecdd;
+  --color-warm-deep: #e9ddc7;
+
+  --color-ink: #1c2a25;
+  --color-ink-muted: #44554e;
+  --color-ink-subtle: #57675f;
+  --color-ink-warm: #4a3f2a;
+  --color-ink-warm-muted: #5e5237;
+
+  --color-accent: #24503f;
+  --color-accent-strong: #193a2d;
+  --color-on-accent: #f6f9f3;
+  --color-accent-soft: #d3e4d6;
+  --color-accent-line: #c3d5c5;
+
+  --color-highlight: #ec7c68;
+  --color-highlight-soft: #fcd8cd;
+  --color-highlight-wash: #fff2ec;
+
+  --color-danger: #9e3927;
+  --color-danger-soft: #fcd8cd;
+  --color-danger-wash: #fff2ec;
+
+  --color-line: #e2e9dd;
+  --color-line-dashed: #9db5a2;
+  --color-ok: #3e8a68;
+  --color-scrim: rgb(28 42 37 / 0.38);
+
+  --font-sans: var(--font-figtree), "Avenir Next", "Segoe UI", system-ui, sans-serif;
+
+  --text-micro: 12.5px;
+  --text-note: 13px;
+  --text-ui: 14px;
+  --text-body: 15px;
+  --text-read: 16px;
+  --text-title: 20px;
+  --text-display: 34px;
+
+  --radius-pane: 30px;
+  --radius-field: 28px;
+  --radius-drop: 22px;
+  --radius-bubble: 22px;
+  --radius-card: 18px;
+  --radius-row: 14px;
+  --radius-tile: 11px;
+  --radius-page: 6px;
+
+  --shadow-lip: 0 1px 0 #c3d5c5;
+  --shadow-page: 0 1px 0 #dccfb5, 0 14px 30px -18px rgb(92 74 38 / 0.45);
+  --shadow-float: 0 30px 50px -30px rgb(28 42 37 / 0.5);
+
+  --ease-soft: cubic-bezier(0.3, 0.7, 0.3, 1);
+
+  --animate-ring: ring 0.9s linear infinite;
+  --animate-fill: fill 3.2s var(--ease-soft) infinite alternate;
+  --animate-caret: caret 1.1s steps(2, jump-none) infinite;
+  --animate-nudge: nudge 1s var(--ease-soft) infinite;
+  --animate-march: march 1s linear infinite;
+  --animate-fall: fall 1.5s var(--ease-soft) infinite;
+  --animate-glow: glow 1.1s var(--ease-soft) 1;
+  --animate-veil-in: veil-in 0.2s ease-out;
+
+  @keyframes ring {
+    to {
+      transform: rotate(360deg);
+    }
+  }
+  @keyframes fill {
+    from {
+      width: 18%;
+    }
+    to {
+      width: 82%;
+    }
+  }
+  @keyframes caret {
+    50% {
+      opacity: 0.25;
+    }
+  }
+  @keyframes nudge {
+    50% {
+      transform: translateY(-3px);
+    }
+  }
+  @keyframes march {
+    to {
+      stroke-dashoffset: -26;
+    }
+  }
+  @keyframes fall {
+    0% {
+      translate: 0 -26px;
+      opacity: 0;
+    }
+    35% {
+      opacity: 1;
+    }
+    75%,
+    100% {
+      translate: 0 34px;
+      opacity: 1;
+    }
+  }
+  @keyframes glow {
+    0% {
+      box-shadow: 0 0 0 2px var(--color-highlight-soft);
+    }
+    35% {
+      box-shadow: 0 0 0 7px rgb(236 124 104 / 0.45);
+    }
+    100% {
+      box-shadow: 0 0 0 2px var(--color-highlight-soft);
+    }
+  }
+  @keyframes veil-in {
+    from {
+      opacity: 0;
+    }
+  }
+}
+
+/*
+  Old names, pointed at Clinic values so screens that haven't been restyled yet still look right.
+  Don't use these in new code; delete the block once nothing references them.
+*/
+@theme static {
+  --color-paper: #eaf0e6;
+  --color-well: #dce6d8;
+  --color-ink-2: #44554e;
+  --color-ink-3: #57675f;
+  --color-line-strong: #c3d5c5;
+  --color-accent-tint: #d3e4d6;
+  --color-danger-tint: #fff2ec;
+  --font-serif: var(--font-figtree), "Avenir Next", "Segoe UI", system-ui, sans-serif;
+}
+
+:root {
+  color-scheme: light;
+}
+
+html,
+body {
+  height: 100%;
+  overflow: hidden;
+  overscroll-behavior: none;
+}
+
+body {
+  background: var(--color-canvas);
+  color: var(--color-ink);
+  font-family: var(--font-sans);
+  font-size: var(--text-body);
+  line-height: 1.5;
+  -webkit-text-size-adjust: 100%;
+  -webkit-tap-highlight-color: transparent;
+}
+
+/* --app-h tracks the visual viewport so the composer stays above the iOS keyboard */
+.app-shell {
+  height: var(--app-h, 100dvh);
+}
+
+:focus-visible {
+  outline: 3px solid var(--color-accent);
+  outline-offset: 2px;
+}
+
+button,
+a,
+summary {
+  touch-action: manipulation;
+}
+
+button:not(:disabled),
+summary {
+  cursor: pointer;
+}
+
+@utility pt-safe {
+  padding-top: env(safe-area-inset-top);
+}
+@utility pb-safe {
+  padding-bottom: env(safe-area-inset-bottom);
+}
+@utility px-safe {
+  padding-left: env(safe-area-inset-left);
+  padding-right: env(safe-area-inset-right);
+}
+
+@utility scroll-soft {
+  scrollbar-width: thin;
+  scrollbar-color: var(--color-canvas-deep) transparent;
+}
+
+/* old helpers, same deal as the old colour names */
+.spinner {
+  animation: var(--animate-ring);
+}
+@keyframes sweep {
+  0% {
+    transform: translateX(-100%);
+  }
+  100% {
+    transform: translateX(350%);
+  }
+}
+.sweep {
+  animation: sweep 1.4s ease-in-out infinite;
+}
+.caret {
+  animation: var(--animate-caret);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation: none !important;
+    transition: none !important;
+    scroll-behavior: auto !important;
+  }
+}
