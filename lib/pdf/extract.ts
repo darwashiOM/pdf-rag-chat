@@ -49,7 +49,9 @@ async function fixSymbols(page: PdfPage, items: FontItem[], OPS: Ops) {
     if (fn === OPS.setFont) font = ops.argsArray[i][0]
     else if (fn === OPS.showText) {
       for (const glyph of ops.argsArray[i][0]) {
-        if (glyph && typeof glyph === 'object') codes.set(font, [...(codes.get(font) ?? []), glyph.originalCharCode])
+        if (!glyph || typeof glyph !== 'object') continue
+        if (!codes.has(font)) codes.set(font, [])
+        codes.get(font)!.push(glyph.originalCharCode)
       }
     }
   })

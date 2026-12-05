@@ -37,11 +37,19 @@ async function insertChunks(documentId: string, chunks: Chunk[], embeddings: num
   const params: unknown[] = []
   const tuples = chunks.map((c, i) => {
     const b = params.length
-    params.push(documentId, c.page, c.chunkIndex, c.heading, c.content, JSON.stringify(embeddings[i]))
-    return `($${b + 1}, $${b + 2}, $${b + 3}, $${b + 4}, $${b + 5}, $${b + 6}::vector)`
+    params.push(
+      documentId,
+      c.page,
+      c.chunkIndex,
+      c.heading,
+      c.content,
+      JSON.stringify(embeddings[i]),
+      JSON.stringify(c.sentences),
+    )
+    return `($${b + 1}, $${b + 2}, $${b + 3}, $${b + 4}, $${b + 5}, $${b + 6}::vector, $${b + 7}::jsonb)`
   })
   await sql.query(
-    `insert into chunks (document_id, page, chunk_index, heading, content, embedding) values ${tuples.join(', ')}`,
+    `insert into chunks (document_id, page, chunk_index, heading, content, embedding, sentences) values ${tuples.join(', ')}`,
     params,
   )
 }

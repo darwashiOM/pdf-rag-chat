@@ -2,11 +2,15 @@
 
 import dynamic from 'next/dynamic'
 import { useState, type Ref } from 'react'
+import { LeftIcon, MinusIcon, OutIcon, PlusIcon, RightIcon, XIcon } from './icons'
+import IconButton from './ui/IconButton'
+import { citeClass } from './ui/Pill'
+import { useHighlight, type Cite } from './viewer/useHighlight'
 
 const PdfViewerInner = dynamic(() => import('./PdfViewerInner'), {
   ssr: false,
   loading: () => (
-    <p role="status" className="py-16 text-center text-sm text-ink-3">
+    <p role="status" className="my-auto py-16 text-center text-ui text-ink-warm-muted">
       Loading viewer…
     </p>
   ),
@@ -15,7 +19,8 @@ const PdfViewerInner = dynamic(() => import('./PdfViewerInner'), {
 // a full page squeezed into a phone column is ~5px text, so let people blow it up
 const ZOOMS = [1, 1.5, 2, 3]
 
-export type ViewerTarget = { url: string; filename: string; page: number }
+// cite is set when a citation opened the viewer; without it the page opens plain
+export type ViewerTarget = { url: string; filename: string; page: number; cite?: Cite }
 
 type Props = {
   target: ViewerTarget
@@ -29,6 +34,8 @@ export default function PdfViewer({ target, modal, onClose, closeRef }: Props) {
   const [numPages, setNumPages] = useState<number | null>(null)
   const [zoom, setZoom] = useState(0)
   const [failed, setFailed] = useState(false)
+  // pulse the mark once when it arrives, not every time the reader pages back to it
+  const [pulse, setPulse] = useState(false)
 
   // a new citation click hands us a new target object
   const [seen, setSeen] = useState(target)
@@ -36,9 +43,21 @@ export default function PdfViewer({ target, modal, onClose, closeRef }: Props) {
     setSeen(target)
     setPage(target.page)
     setZoom(0)
+    setPulse(false)
     if (seen.url !== target.url) {
       setNumPages(null)
       setFailed(false)
+    }
+  }
+
+  const hl = useHighlight(target)
+  const [seenHl, setSeenHl] = useState(hl)
+  if (seenHl !== hl) {
+    setSeenHl(hl)
+    if (hl) {
+      setPulse(true)
+      // the saved position knows the page better than the citation does; don't yank a reader who moved on
+      if (page === target.page) setPage(hl.page)
     }
   }
 
@@ -47,6 +66,22 @@ export default function PdfViewer({ target, modal, onClose, closeRef }: Props) {
   const atStart = current <= 1
   const atEnd = numPages !== null && current >= numPages
 
+  const cite = target.cite
+  const onCited = cite !== undefined && current === (hl?.page ?? target.page)
+  const marked = onCited && hl !== null && hl.rects.length > 0
+  const why = !marked
+    ? 'This answer cites this page.'
+    : hl.fallback
+      ? 'This answer relies on the highlighted passage.'
+      : hl.confidence === 'low'
+        ? 'The highlighted sentence is the closest match for this answer.'
+        : 'The highlighted sentence is what this answer relies on.'
+
+  const goTo = (p: number) => {
+    setPage(p)
+    setPulse(false)
+  }
+
   return (
     <aside
       role={modal ? 'dialog' : undefined}
@@ -54,114 +89,123 @@ export default function PdfViewer({ target, modal, onClose, closeRef }: Props) {
       aria-label={`${target.filename}, page ${current}`}
       onKeyDown={(e) => {
         if (failed) return
-        if (e.key === 'ArrowLeft' && !atStart) setPage(current - 1)
-        if (e.key === 'ArrowRight' && !atEnd) setPage(current + 1)
+        if (e.key === 'ArrowLeft' && !atStart) goTo(current - 1)
+        if (e.key === 'ArrowRight' && !atEnd) goTo(current + 1)
       }}
-      className="fixed inset-0 z-50 flex min-w-0 flex-col bg-well md:left-auto md:w-[min(36rem,100vw)] md:border-l md:border-line-strong md:shadow-[-16px_0_40px_-24px_rgba(21,33,43,0.45)] xl:static xl:z-auto xl:w-auto xl:shadow-none"
+      className="flex h-full min-w-0 flex-col text-ink"
     >
-      <header className="pt-safe shrink-0 border-b border-line bg-surface">
+      <header className="pt-safe shrink-0">
         <div className="px-safe">
-          <div className="flex items-center gap-2 py-1.5 pl-4 pr-2">
-            <div className="min-w-0 flex-1">
-              <h2 className="line-clamp-2 break-words text-[15px] font-semibold leading-snug text-ink" title={target.filename}>
+          <div className="flex items-center gap-1 px-2.5 pt-3.5 pb-1.5 md:gap-2 md:pt-4 md:pr-3.5 md:pb-3 md:pl-6">
+            {/* back arrow on the left on a phone, a close x on the right from tablet up */}
+            <IconButton
+              ref={closeRef}
+              label="Close viewer"
+              on="warm"
+              size="md"
+              onClick={onClose}
+              className="max-md:text-ink md:order-last"
+            >
+              <LeftIcon className="size-[21px] md:hidden" />
+              <XIcon className="max-md:hidden" />
+            </IconButton>
+            <div className="min-w-0 flex-1 max-md:px-1">
+              <h2 className="truncate text-read leading-tight font-bold md:text-body md:leading-[1.3]" title={target.filename}>
                 {target.filename}
               </h2>
+              <p className="text-note leading-tight text-ink-warm-muted tabular-nums md:leading-normal">
+                Page {current}
+                {numPages ? ` of ${numPages}` : ''}
+              </p>
             </div>
-            <button
-              ref={closeRef}
-              type="button"
-              onClick={onClose}
-              className="inline-flex min-h-11 shrink-0 items-center gap-1.5 rounded-md border border-line-strong bg-surface px-3 text-sm font-medium text-ink hover:bg-paper active:bg-well"
-            >
-              <svg aria-hidden="true" viewBox="0 0 16 16" className="size-3.5">
-                <path d="M3 3l10 10M13 3L3 13" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" />
-              </svg>
-              Close
-            </button>
+            {!failed && (
+              <div role="group" aria-label="Zoom" className="flex shrink-0 items-center">
+                <IconButton label="Zoom out" on="warm" size="md" disabled={zoom === 0} onClick={() => setZoom(zoom - 1)}>
+                  <MinusIcon />
+                </IconButton>
+                <IconButton
+                  label="Zoom in"
+                  on="warm"
+                  size="md"
+                  disabled={zoom === ZOOMS.length - 1}
+                  onClick={() => setZoom(zoom + 1)}
+                >
+                  <PlusIcon />
+                </IconButton>
+              </div>
+            )}
           </div>
         </div>
       </header>
 
-      <div className="min-h-0 flex-1 overflow-auto overscroll-contain p-3 sm:p-4">
+      {cite && onCited && !failed && (
+        <div className="px-safe shrink-0">
+          <div
+            aria-live="polite"
+            className="mx-4 flex items-start gap-[9px] rounded-row bg-surface px-3.5 py-[9px] text-ui leading-[1.35] text-ink-muted md:mx-6"
+          >
+            <span className={`${citeClass(true)} shrink-0`}>
+              <span className="sr-only">Citation </span>
+              {cite.n}
+            </span>
+            <div className="min-w-0 self-center">
+              <p>{why}</p>
+              {hl?.sentence && (
+                <p className="mt-1 line-clamp-3 text-note break-words text-ink-subtle">
+                  Cited passage: “{hl.sentence}”
+                </p>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      <div
+        data-viewer-scroll
+        className="scroll-soft flex min-h-0 flex-1 flex-col overflow-auto overscroll-contain px-4 pt-3 pb-2 md:px-6"
+      >
         <PdfViewerInner
           key={target.url}
           url={target.url}
           page={current}
           zoom={ZOOMS[zoom]}
+          mark={marked ? { rects: hl.rects, fallback: hl.fallback, pulse } : null}
           onNumPages={setNumPages}
           onFailed={() => setFailed(true)}
         />
       </div>
 
-      <footer className="pb-safe shrink-0 border-t border-line bg-surface">
+      <footer className="pb-safe shrink-0">
         <div className="px-safe">
-          <div className="flex items-center gap-1 px-2 py-1.5">
+          <div className="flex items-center gap-2 px-3.5 pt-3 pb-3.5 md:pr-4 md:pb-4 md:pl-5">
             {!failed && (
-              <>
-                <nav aria-label="Pages" className="flex items-center">
-                  <IconButton label="Previous page" disabled={atStart} onClick={() => setPage(current - 1)}>
-                    <path d="M10 3L5 8l5 5" />
-                  </IconButton>
-                  <p aria-live="polite" className="min-w-[5.5rem] text-center text-sm tabular-nums text-ink-2">
-                    Page <span className="font-semibold text-ink">{current}</span>
-                    {numPages ? ` of ${numPages}` : ''}
-                  </p>
-                  <IconButton label="Next page" disabled={atEnd} onClick={() => setPage(current + 1)}>
-                    <path d="M6 3l5 5-5 5" />
-                  </IconButton>
-                </nav>
-                <div role="group" aria-label="Zoom" className="flex items-center border-l border-line pl-1">
-                  <IconButton label="Zoom out" disabled={zoom === 0} onClick={() => setZoom(zoom - 1)}>
-                    <path d="M4 8h8" />
-                  </IconButton>
-                  <IconButton label="Zoom in" disabled={zoom === ZOOMS.length - 1} onClick={() => setZoom(zoom + 1)}>
-                    <path d="M8 4v8M4 8h8" />
-                  </IconButton>
-                </div>
-              </>
+              <nav aria-label="Pages" className="flex items-center gap-2">
+                <IconButton label="Previous page" variant="round" disabled={atStart} onClick={() => goTo(current - 1)}>
+                  <LeftIcon />
+                </IconButton>
+                <p aria-live="polite" className="min-w-[86px] text-center text-body font-semibold tabular-nums md:text-ui">
+                  Page {current}
+                  {numPages ? ` of ${numPages}` : ''}
+                </p>
+                <IconButton label="Next page" variant="round" disabled={atEnd} onClick={() => goTo(current + 1)}>
+                  <RightIcon />
+                </IconButton>
+              </nav>
             )}
             <a
               href={originalHref}
               target="_blank"
               rel="noopener noreferrer"
-              className="relative ml-auto inline-flex min-h-11 min-w-11 items-center justify-center gap-1.5 rounded-md px-2 text-sm font-medium text-accent-strong underline decoration-accent/40 underline-offset-4 hover:decoration-accent sm:px-3"
+              className="ml-auto inline-flex h-12 min-w-12 shrink-0 items-center justify-center gap-[7px] rounded-full px-3.5 text-body font-semibold text-accent-strong transition-colors duration-150 hover:bg-warm-deep md:h-10 md:text-ui"
             >
-              {/* no room for the words next to the zoom buttons on a phone */}
-              <span className={failed ? '' : 'sr-only sm:not-sr-only'}>Open original</span>
+              {/* the narrowest phones only have room for the icon */}
+              <span className={failed ? '' : 'max-[359px]:sr-only'}>Open original</span>
               <span className="sr-only">(opens in a new tab)</span>
-              <svg aria-hidden="true" viewBox="0 0 16 16" className="size-3.5" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
-                <path d="M6.5 3.5H3.5v9h9v-3M9 3h4v4M13 3L7.5 8.5" />
-              </svg>
+              <OutIcon className="size-4" />
             </a>
           </div>
         </div>
       </footer>
     </aside>
-  )
-}
-
-function IconButton({
-  label,
-  disabled,
-  onClick,
-  children,
-}: {
-  label: string
-  disabled: boolean
-  onClick: () => void
-  children: React.ReactNode
-}) {
-  return (
-    <button
-      type="button"
-      aria-label={label}
-      disabled={disabled}
-      onClick={onClick}
-      className="inline-flex size-11 items-center justify-center rounded-md text-ink hover:bg-paper active:bg-well disabled:text-line-strong disabled:hover:bg-transparent"
-    >
-      <svg aria-hidden="true" viewBox="0 0 16 16" className="size-4" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round">
-        {children}
-      </svg>
-    </button>
   )
 }

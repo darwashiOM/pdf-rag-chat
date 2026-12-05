@@ -10,6 +10,7 @@
     "test": "vitest run",
     "migrate": "tsx scripts/migrate.ts",
     "eval": "tsx scripts/eval.ts",
+    "redteam": "tsx scripts/redteam.ts",
     "coverage": "tsx scripts/coverage.ts",
     "reset": "tsx scripts/reset.ts",
     "seed": "tsx scripts/seed-starters.ts",

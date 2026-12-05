@@ -1,10 +1,11 @@
 import './env'
 import { readdirSync, readFileSync } from 'node:fs'
 import path from 'node:path'
-import { contains, indexProblems, wordCoverage } from './coverage-util'
+import { contains, indexProblems, sentenceProblem, wordCoverage } from './coverage-util'
 
 // Is the whole of each sample PDF in the index, or only part of it?
-// 1. structural: every page's words are in that page's stored chunks
+// 1. structural: every page's words are in that page's stored chunks, and every chunk has
+//    its sentence positions saved (what citation highlights are drawn from)
 // 2. positional: questions aimed at the start, middle and end each pull back the right page
 // Read-only. The only model calls are one small embedding per question.
 
@@ -28,6 +29,7 @@ type ChunkRow = {
   chunk_index: number
   content: string
   dims: number
+  sentences: { text: string; rects: { x: number; y: number; w: number; h: number }[] }[] | null
 }
 
 function msg(e: unknown) {
@@ -53,7 +55,7 @@ async function main() {
     order by created_at desc
   `) as { id: string; filename: string; page_count: number | null }[]
   const chunks = (await sql`
-    select c.document_id, c.page, c.chunk_index, c.content, vector_dims(c.embedding) as dims
+    select c.document_id, c.page, c.chunk_index, c.content, vector_dims(c.embedding) as dims, c.sentences
     from chunks c join documents d on d.id = c.document_id
     where d.session_id is null and d.status = 'ready'
     order by c.chunk_index
@@ -64,12 +66,12 @@ async function main() {
   if (names.length === 0) throw new Error(`There are no PDFs in ${SAMPLES}/ to check.`)
 
   const problems: string[] = []
-  const out = [['file', 'pages', 'with text', 'with chunks', 'min word cov', 'chunks', 'last chunk page']]
+  const out = [['file', 'pages', 'with text', 'with chunks', 'min word cov', 'chunks', 'last chunk page', 'sentences with boxes']]
   for (const name of names) {
     const doc = docs.find((d) => d.filename === name) // newest if it was seeded twice
     if (!doc) {
       problems.push(`${name}: not ingested as a sample. Run npm run reset.`)
-      out.push([name, '-', '-', '-', '-', '0', '-'])
+      out.push([name, '-', '-', '-', '-', '0', '-', '-'])
       continue
     }
     const mine = chunks.filter((c) => c.document_id === doc.id)
@@ -93,6 +95,11 @@ async function main() {
     }
 
     for (const p of indexProblems(mine.map((c) => c.chunk_index))) problems.push(`${name}: chunk_index ${p}`)
+    for (const c of mine) {
+      const p = sentenceProblem(c.sentences, c.content)
+      if (p) problems.push(`${name} p.${c.page} chunk ${c.chunk_index}: ${p}. Run npm run reset.`)
+    }
+    const sentences = mine.flatMap((c) => c.sentences ?? [])
     const badDims = mine.filter((c) => c.dims !== DIMS).length
     if (badDims) problems.push(`${name}: ${badDims} chunks without a ${DIMS}-dim embedding`)
     const lastPage = Math.max(0, ...mine.map((c) => c.page))
@@ -109,6 +116,7 @@ async function main() {
       `${(minCov * 100).toFixed(1)}%`,
       String(mine.length),
       String(lastPage),
+      `${sentences.filter((s) => s.rects.length > 0).length}/${sentences.length}`,
     ])
   }
 

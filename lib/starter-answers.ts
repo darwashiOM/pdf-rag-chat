@@ -1,7 +1,5 @@
-import { generateText } from 'ai'
 import { sql } from './db'
-import { CHAT_MODEL, openai } from './openai'
-import { prepare } from './rag'
+import { answer as ask } from './rag'
 import { STARTERS, freshStarters, storableProblem, type StoredStarter } from './starters'
 
 type SampleDoc = { id: string; filename: string }
@@ -25,18 +23,11 @@ export async function clearStarterAnswers(): Promise<void> {
   await sql`delete from starter_answers`
 }
 
-// keep in step with app/api/chat/route.ts. no session, so only the shared samples are searched
+// same path as a live question. no session, so only the shared samples are searched
 async function answer(question: string): Promise<StoredStarter | null> {
-  const prepared = await prepare([question], null)
-  if (!prepared) return null
-  const out = await generateText({
-    model: openai.chat(CHAT_MODEL),
-    instructions: prepared.instructions,
-    messages: [{ role: 'user', content: question }],
-    temperature: 0,
-    maxOutputTokens: 1500,
-  })
-  return { question, answer: out.text, sources: prepared.sources }
+  const out = await ask([{ role: 'user', text: question }], null)
+  if (out.raw === null) return null
+  return { question, answer: out.text, sources: out.sources }
 }
 
 // answers every starter and stores them. all or nothing: one starter that can't be

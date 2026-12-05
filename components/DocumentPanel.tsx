@@ -1,9 +1,14 @@
 'use client'
 
 import { upload } from '@vercel/blob/client'
-import { useCallback, useEffect, useRef, useState, type Ref } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { sha256Hex } from '@/lib/hash'
 import type { DocumentRow } from '@/lib/types'
+import DropOverlay, { type DragPhase } from './documents/DropOverlay'
+import { AlertIcon, DocIcon, TrashIcon, UploadIcon, XIcon } from './icons'
+import Button from './ui/Button'
+import IconButton from './ui/IconButton'
+import { Pill } from './ui/Pill'
 
 const MAX_BYTES = 25 * 1024 * 1024
 
@@ -65,26 +70,48 @@ async function findExisting(file: File): Promise<string | null> {
   }
 }
 
+// what a drag holds, read from the MIME types (file contents aren't readable until the drop)
+function dragVerdict(dt: DataTransfer): 'over' | 'reject' {
+  const files = Array.from(dt.items ?? []).filter((it) => it.kind === 'file')
+  // no type to go on (Safari, odd files): let it through, the drop checks properly
+  if (files.length === 0 || files.some((it) => it.type === '' || it.type === 'application/pdf')) return 'over'
+  return 'reject'
+}
+
 type Props = {
   docs: DocumentRow[] | null
   loadError: string | null
   refresh: () => Promise<DocumentRow[] | null>
   onOpenDoc: (doc: DocumentRow) => void
-  onClose: () => void
-  closeRef: Ref<HTMLButtonElement>
 }
 
-export default function DocumentPanel({ docs, loadError, refresh, onOpenDoc, onClose, closeRef }: Props) {
+const ROW =
+  'relative grid min-h-[58px] grid-cols-[38px_minmax(0,1fr)_auto] items-center gap-2.5 rounded-row py-2 pr-0.5 pl-2 transition-colors duration-150 md:min-h-0 md:grid-cols-[34px_minmax(0,1fr)_auto] md:pr-1.5'
+const NAME = 'text-body leading-[1.3] font-semibold md:text-ui'
+const META = 'mt-px text-note leading-[1.3]'
+// quiet text buttons inside a tinted row
+const ROW_ACTION = 'h-11 rounded-full px-2.5 text-ui font-semibold transition-colors duration-150 disabled:opacity-45 md:h-8'
+
+const DROP_TONE: Record<DragPhase, string> = {
+  idle: 'md:border-line-dashed md:hover:border-accent md:hover:bg-accent-soft',
+  over: 'md:border-accent md:bg-accent-soft',
+  dropped: 'md:border-accent md:bg-accent-soft',
+  reject: 'md:border-danger md:bg-danger-wash',
+}
+
+export default function DocumentPanel({ docs, loadError, refresh, onOpenDoc }: Props) {
   const [items, setItems] = useState<LocalItem[]>([])
   const [notes, setNotes] = useState<Record<string, string>>({})
   const [confirming, setConfirming] = useState<string | null>(null)
   const [deleting, setDeleting] = useState<string | null>(null)
   const [rowErrors, setRowErrors] = useState<Record<string, string>>({})
-  const [dragging, setDragging] = useState(false)
+  const [phase, setPhase] = useState<DragPhase>('idle')
+  const [dropCount, setDropCount] = useState(0)
   const [refreshing, setRefreshing] = useState(false)
   const [announce, setAnnounce] = useState('')
   const inputRef = useRef<HTMLInputElement>(null)
   const uploadRef = useRef<HTMLButtonElement>(null)
+  const listRef = useRef<HTMLDivElement>(null)
   const docsRef = useRef<DocumentRow[]>([])
   const nextId = useRef(0)
 
@@ -183,9 +210,10 @@ export default function DocumentPanel({ docs, loadError, refresh, onOpenDoc, onC
     [patch, refresh, alreadyHere],
   )
 
+  // returns how many were actually started, for the drop confirm
   const addFiles = useCallback(
-    (files: File[]) => {
-      if (files.length === 0) return
+    (files: File[]): number => {
+      if (files.length === 0) return 0
       const added: LocalItem[] = files.map((file) => {
         const reason = rejectReason(file)
         const id = `local-${nextId.current++}`
@@ -194,6 +222,8 @@ export default function DocumentPanel({ docs, loadError, refresh, onOpenDoc, onC
           : { id, name: file.name, file, phase: 'uploading', pct: 0 }
       })
       setItems((list) => [...added, ...list])
+      // new rows go on top, so make sure that's what is showing
+      listRef.current?.scrollTo({ top: 0 })
       const rejected = added.filter((it) => !it.file)
       if (rejected.length > 0) {
         setAnnounce(rejected.map((it) => `${it.name}: ${it.error}`).join(' '))
@@ -201,45 +231,81 @@ export default function DocumentPanel({ docs, loadError, refresh, onOpenDoc, onC
       for (const it of added) {
         if (it.file) void run(it.id, it.file)
       }
+      return added.length - rejected.length
     },
     [run],
   )
 
+  // through a ref so the drag listeners aren't torn down mid-drag when addFiles changes
+  const addFilesRef = useRef(addFiles)
+  useEffect(() => {
+    addFilesRef.current = addFiles
+  }, [addFiles])
+
   // accept drops anywhere, so a missed drop doesn't navigate the tab to the PDF
   useEffect(() => {
+    // enter/leave fire for every child the pointer crosses, so count them
     let depth = 0
+    let timer: ReturnType<typeof setTimeout> | undefined
     const hasFiles = (e: DragEvent) => !!e.dataTransfer && Array.from(e.dataTransfer.types).includes('Files')
+    // the confirm runs out on its own timer; nothing else should cut it short
+    const settle = () => setPhase((p) => (p === 'dropped' ? p : 'idle'))
+
     const enter = (e: DragEvent) => {
       if (!hasFiles(e)) return
       depth++
-      setDragging(true)
+      clearTimeout(timer)
+      setPhase(dragVerdict(e.dataTransfer!))
     }
     const over = (e: DragEvent) => {
-      if (hasFiles(e)) e.preventDefault()
+      if (!hasFiles(e)) return
+      e.preventDefault()
+      e.dataTransfer!.dropEffect = 'copy'
+      setPhase((p) => (p === 'dropped' ? p : dragVerdict(e.dataTransfer!)))
     }
     const leave = (e: DragEvent) => {
       if (!hasFiles(e)) return
       depth = Math.max(0, depth - 1)
-      if (depth === 0) setDragging(false)
+      if (depth === 0) settle()
     }
     const drop = (e: DragEvent) => {
       if (!hasFiles(e)) return
       e.preventDefault()
       depth = 0
-      setDragging(false)
-      addFiles(Array.from(e.dataTransfer?.files ?? []))
+      const started = addFilesRef.current(Array.from(e.dataTransfer?.files ?? []))
+      if (started === 0) return setPhase('idle')
+      setDropCount(started)
+      setPhase('dropped')
+      clearTimeout(timer)
+      timer = setTimeout(() => setPhase('idle'), 900)
     }
+    // a drag that ends somewhere we never hear a leave from
+    const cancel = () => {
+      depth = 0
+      settle()
+    }
+    const key = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') cancel()
+    }
+
     window.addEventListener('dragenter', enter)
     window.addEventListener('dragover', over)
     window.addEventListener('dragleave', leave)
     window.addEventListener('drop', drop)
+    window.addEventListener('dragend', cancel)
+    window.addEventListener('blur', cancel)
+    window.addEventListener('keydown', key)
     return () => {
+      clearTimeout(timer)
       window.removeEventListener('dragenter', enter)
       window.removeEventListener('dragover', over)
       window.removeEventListener('dragleave', leave)
       window.removeEventListener('drop', drop)
+      window.removeEventListener('dragend', cancel)
+      window.removeEventListener('blur', cancel)
+      window.removeEventListener('keydown', key)
     }
-  }, [addFiles])
+  }, [])
 
   // best effort: clear the failed row the server kept
   const cleanupServerRow = useCallback(
@@ -256,6 +322,8 @@ export default function DocumentPanel({ docs, loadError, refresh, onOpenDoc, onC
   function dismiss(item: LocalItem) {
     setItems((list) => list.filter((it) => it.id !== item.id))
     void cleanupServerRow(item.serverId)
+    // the row is gone, so don't leave keyboard focus on nothing
+    uploadRef.current?.focus()
   }
 
   function retry(item: LocalItem) {
@@ -289,9 +357,21 @@ export default function DocumentPanel({ docs, loadError, refresh, onOpenDoc, onC
             ? "You're offline. Reconnect and try again."
             : "Couldn't remove this document. Try again.",
       }))
+      // the disabled button dropped focus; hand it back once it's enabled again
+      requestAnimationFrame(() => {
+        listRef.current?.querySelector<HTMLElement>(`[data-confirm="${CSS.escape(doc.id)}"]`)?.focus()
+      })
     } finally {
       setDeleting(null)
     }
+  }
+
+  function keep(id: string) {
+    setConfirming(null)
+    // back to the bin it came from, once that's rendered again
+    requestAnimationFrame(() => {
+      listRef.current?.querySelector<HTMLElement>(`[data-remove="${CSS.escape(id)}"]`)?.focus()
+    })
   }
 
   async function manualRefresh() {
@@ -308,318 +388,269 @@ export default function DocumentPanel({ docs, loadError, refresh, onOpenDoc, onC
     .sort((a, b) => Number(a.sample) - Number(b.sample))
   const anyProcessing = rows.some((d) => d.status === 'processing')
   const empty = docs !== null && rows.length === 0 && items.length === 0
+  const dragging = phase !== 'idle'
 
   return (
-    <div className="flex h-full min-h-0 flex-col">
-      <header className="pt-safe shrink-0 border-b border-line">
-        <div className="px-safe">
-          <div className="flex items-center gap-2 py-1.5 pl-4 pr-2 md:py-3 md:pr-4">
-            <div className="min-w-0 flex-1">
-              <p className="hidden text-[13px] font-medium text-ink-3 md:block">PDF Q&amp;A</p>
-              <h2 className="text-[17px] font-semibold text-ink">Documents</h2>
-            </div>
-            <button
-              ref={closeRef}
-              type="button"
-              onClick={onClose}
-              className="inline-flex min-h-11 items-center gap-1.5 rounded-md border border-line-strong px-3 text-sm font-medium text-ink hover:bg-paper active:bg-well md:hidden"
-            >
-              <svg aria-hidden="true" viewBox="0 0 16 16" className="size-3.5">
-                <path d="M3 3l10 10M13 3L3 13" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" />
-              </svg>
-              Close
-            </button>
-          </div>
-        </div>
-      </header>
+    <div className="flex min-h-0 flex-1 flex-col">
+      {/* the sidebar draws the heading and the sheet's close button */}
+      <DropOverlay phase={phase} count={dropCount} />
 
-      <div className="px-safe shrink-0">
-        <div
-          className={`m-3 rounded-lg border border-dashed p-3 transition-colors ${
-            dragging ? 'border-accent bg-accent-tint' : 'border-line-strong bg-paper'
-          }`}
-        >
-          <input
-            ref={inputRef}
-            type="file"
-            accept="application/pdf,.pdf"
-            multiple
-            className="sr-only"
-            tabIndex={-1}
-            aria-hidden="true"
-            onChange={(e) => {
-              addFiles(Array.from(e.target.files ?? []))
-              e.target.value = ''
-            }}
-          />
-          <button
-            ref={uploadRef}
-            type="button"
-            onClick={() => inputRef.current?.click()}
-            className="flex min-h-11 w-full items-center justify-center gap-2 rounded-md bg-accent px-4 text-[15px] font-medium text-white transition-colors hover:bg-accent-strong active:bg-accent-strong"
-          >
-            <svg aria-hidden="true" viewBox="0 0 16 16" className="size-4" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round">
-              <path d="M8 11V3M4.5 6L8 2.5 11.5 6M3 13h10" />
-            </svg>
-            Upload PDFs
-          </button>
-          <p className="mt-2 text-center text-[13px] leading-snug text-ink-3">
-            {dragging ? (
-              'Drop to upload'
-            ) : (
-              <>
-                <span className="hidden md:inline">Or drop files anywhere. </span>
-                PDF only, up to 25 MB each.
-              </>
-            )}
-          </p>
-        </div>
+      {/* first on the phone sheet, a dashed drop zone under the list from md up */}
+      <div
+        className={`group/drop shrink-0 md:order-last md:mt-2.5 md:rounded-drop md:border-[1.5px] md:border-dashed md:p-3.5 md:transition-colors md:duration-200 ${DROP_TONE[phase]}`}
+      >
+        <input
+          ref={inputRef}
+          type="file"
+          accept="application/pdf,.pdf"
+          multiple
+          className="sr-only"
+          tabIndex={-1}
+          aria-hidden="true"
+          onChange={(e) => {
+            addFiles(Array.from(e.target.files ?? []))
+            e.target.value = ''
+          }}
+        />
+        <Button ref={uploadRef} onClick={() => inputRef.current?.click()} className="w-full">
+          <UploadIcon className={dragging && phase !== 'reject' ? 'md:animate-nudge' : 'md:group-hover/drop:animate-nudge'} />
+          Upload PDFs
+        </Button>
+        <p className="mt-2 mb-2.5 text-center text-note text-ink-subtle md:mb-0">
+          <span className="md:hidden">PDF files only, up to 25 MB each</span>
+          <span className={`max-md:hidden ${phase === 'reject' ? 'text-danger' : dragging ? 'font-semibold text-accent-strong' : ''}`}>
+            {phase === 'over' && 'Drop to upload'}
+            {phase === 'reject' && 'Only PDFs can be uploaded'}
+            {phase === 'dropped' && 'Got it, adding now'}
+            {phase === 'idle' && 'or drop them anywhere on this page'}
+          </span>
+          <span className="block text-micro max-md:hidden">PDF only, up to 25 MB each</span>
+        </p>
       </div>
 
       <p role="status" aria-live="polite" className="sr-only">
         {announce}
       </p>
 
-      <div className="pb-safe min-h-0 flex-1 overflow-y-auto overscroll-contain">
-        <div className="px-safe">
-          {loadError && (
-            <div role="alert" className="mx-3 mb-3 rounded-md border border-danger/30 bg-danger-tint px-3 py-2.5 text-sm text-danger">
-              <p>{loadError}</p>
-              <button
-                type="button"
-                onClick={manualRefresh}
-                disabled={refreshing}
-                className="mt-1 inline-flex min-h-11 items-center font-medium underline underline-offset-4"
-              >
-                {refreshing ? 'Loading…' : 'Try again'}
-              </button>
-            </div>
-          )}
+      <div
+        ref={listRef}
+        className="scroll-soft -mx-1.5 min-h-0 flex-1 overflow-y-auto overscroll-contain px-1.5 pb-1.5"
+      >
+        {loadError && (
+          <div role="alert" className="mb-2 rounded-row bg-danger-wash px-3 py-2.5 text-ui text-danger">
+            <p>{loadError}</p>
+            <button type="button" onClick={manualRefresh} disabled={refreshing} className={`${ROW_ACTION} -ml-2.5 hover:bg-danger-soft`}>
+              {refreshing ? 'Loading…' : 'Try again'}
+            </button>
+          </div>
+        )}
 
-          {docs === null && !loadError && (
-            <p role="status" className="px-4 py-6 text-sm text-ink-3">
-              Loading documents…
+        {docs === null && !loadError && (
+          <p role="status" className="px-2 py-4 text-ui text-ink-subtle">
+            Loading documents…
+          </p>
+        )}
+
+        {empty && !loadError && (
+          <div className="px-2 py-4">
+            <p className="text-body font-semibold">No documents yet</p>
+            <p className="mt-1 text-ui leading-relaxed text-ink-subtle">
+              Upload one or more PDFs to ask questions about them. Scanned
+              pages and images are read with OCR where possible.
+              Your uploads are private to this browser.
             </p>
-          )}
+          </div>
+        )}
 
-          {empty && !loadError && (
-            <div className="px-4 py-6">
-              <p className="text-[15px] font-medium text-ink">No documents yet</p>
-              <p className="mt-1 text-sm leading-relaxed text-ink-3">
-                Upload one or more PDFs to ask questions about them. Scanned
-                pages and images are read with OCR where possible.
-                Your uploads are private to this browser.
-              </p>
-            </div>
-          )}
+        {anyProcessing && (
+          <div className="mb-1 flex items-center gap-1 pl-2 text-note text-ink-muted">
+            <p className="flex-1">Some documents are still being processed.</p>
+            <button type="button" onClick={manualRefresh} disabled={refreshing} className={`${ROW_ACTION} shrink-0 text-accent-strong hover:bg-canvas-deep`}>
+              {refreshing ? 'Checking…' : 'Check again'}
+            </button>
+          </div>
+        )}
 
-          {anyProcessing && (
-            <div className="mx-3 mb-2 flex items-center gap-2 rounded-md bg-paper px-3 py-1 text-[13px] text-ink-2">
-              <p className="flex-1">Some documents are still being processed.</p>
-              <button
-                type="button"
-                onClick={manualRefresh}
-                disabled={refreshing}
-                className="inline-flex min-h-11 items-center px-1 font-medium text-accent-strong underline underline-offset-4"
-              >
-                {refreshing ? 'Checking…' : 'Check again'}
-              </button>
-            </div>
-          )}
-
-          <ul aria-label="Documents" className="flex flex-col">
-            {items.map((it) => (
-              <li key={it.id} className="border-b border-line px-4 py-3">
-                <div className="flex items-start gap-2.5">
-                  <StatusMark status={it.phase === 'failed' ? 'failed' : 'processing'} />
-                  <div className="min-w-0 flex-1">
-                    <p className="line-clamp-2 break-words text-[15px] font-medium text-ink" title={it.name}>
-                      {it.name}
-                    </p>
-                    {it.phase === 'uploading' && (
-                      <>
-                        <p className="mt-0.5 text-[13px] tabular-nums text-ink-3">Uploading… {it.pct}%</p>
-                        <div
-                          role="progressbar"
-                          aria-label={`Uploading ${it.name}`}
-                          aria-valuemin={0}
-                          aria-valuemax={100}
-                          aria-valuenow={it.pct}
-                          className="mt-1.5 h-1 overflow-hidden rounded-full bg-well"
-                        >
-                          <div className="h-full bg-accent transition-[width] duration-200" style={{ width: `${it.pct}%` }} />
-                        </div>
-                      </>
-                    )}
-                    {it.phase === 'processing' && (
-                      <>
-                        <p className="mt-0.5 text-[13px] text-ink-3">
-                          Reading and indexing. Long files can take a minute.
-                        </p>
-                        <div className="mt-1.5 h-1 overflow-hidden rounded-full bg-well">
-                          <div className="sweep h-full w-2/5 rounded-full bg-accent" />
-                        </div>
-                      </>
-                    )}
-                    {it.phase === 'failed' && (
-                      <>
-                        <p className="mt-0.5 text-[13px] leading-snug text-danger">{it.error}</p>
-                        <div className="mt-1 flex gap-4">
-                          {it.file && (
-                            <TextButton onClick={() => retry(it)} label={`Try ${it.name} again`}>
-                              Try again
-                            </TextButton>
-                          )}
-                          <TextButton onClick={() => dismiss(it)} label={`Dismiss ${it.name}`}>
-                            Dismiss
-                          </TextButton>
-                        </div>
-                      </>
-                    )}
-                  </div>
+        <ul aria-label="Documents">
+          {items.map((it) =>
+            it.phase === 'failed' ? (
+              <li key={it.id} className={`${ROW} mt-1 !items-start bg-danger-wash`}>
+                <Tile tone="failed" />
+                <div className="min-w-0 self-center">
+                  <p className={`${NAME} truncate`} title={it.name}>
+                    {it.name}
+                  </p>
+                  <p className={`${META} text-danger`}>{it.error}</p>
                 </div>
-              </li>
-            ))}
-
-            {rows.map((doc) => {
-              const isConfirming = confirming === doc.id
-              const isDeleting = deleting === doc.id
-              return (
-                <li key={doc.id} className="border-b border-line">
-                  <div className={`flex items-start gap-1 pl-4 ${doc.sample ? 'pr-4' : 'pr-1'}`}>
-                    <div className="flex min-w-0 flex-1 items-start gap-2.5 py-3">
-                      <StatusMark status={doc.status} />
-                      <div className="min-w-0 flex-1">
-                        {doc.status === 'ready' ? (
-                          <button
-                            type="button"
-                            onClick={() => onOpenDoc(doc)}
-                            title={`Open ${doc.filename}`}
-                            className="-my-3 block w-full py-3 text-left text-[15px] font-medium text-ink underline decoration-transparent underline-offset-4 transition-colors hover:decoration-line-strong"
-                          >
-                            <span className="line-clamp-2 break-words">{doc.filename}</span>
-                          </button>
-                        ) : (
-                          <p className="line-clamp-2 break-words text-[15px] font-medium text-ink" title={doc.filename}>
-                            {doc.filename}
-                          </p>
-                        )}
-                        {doc.status === 'ready' && (
-                          <p className="mt-0.5 flex items-center gap-2 text-[13px] tabular-nums text-ink-3">
-                            {doc.pageCount ? `${doc.pageCount} ${doc.pageCount === 1 ? 'page' : 'pages'}` : 'Ready'}
-                            {doc.sample && (
-                              <span
-                                title="A shared example that everyone sees"
-                                className="rounded-sm border border-line px-1.5 text-xs leading-[1.5] text-ink-2"
-                              >
-                                Sample
-                              </span>
-                            )}
-                          </p>
-                        )}
-                        {doc.status === 'processing' && (
-                          <p className="mt-0.5 text-[13px] text-ink-3">Processing…</p>
-                        )}
-                        {doc.status === 'failed' && (
-                          <p className="mt-0.5 text-[13px] leading-snug text-danger">
-                            {doc.error || "This PDF couldn't be processed."}
-                          </p>
-                        )}
-                        {notes[doc.id] && doc.status !== 'failed' && (
-                          <p className="mt-0.5 text-[13px] leading-snug text-ink-3">{notes[doc.id]}</p>
-                        )}
-                      </div>
-                    </div>
-                    {!doc.sample && !isConfirming && (
-                      <button
-                        type="button"
-                        onClick={() => setConfirming(doc.id)}
-                        aria-label={`Remove ${doc.filename}`}
-                        className="mt-1 inline-flex size-11 shrink-0 items-center justify-center rounded-md text-ink-3 hover:bg-paper hover:text-danger active:bg-well"
-                      >
-                        <svg aria-hidden="true" viewBox="0 0 16 16" className="size-4" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
-                          <path d="M3 4.5h10M6.5 4.5V3h3v1.5M4.5 4.5l.5 8.5h6l.5-8.5M6.75 7v3.5M9.25 7v3.5" />
-                        </svg>
-                      </button>
-                    )}
+                <IconButton label={`Dismiss ${it.name}`} onClick={() => dismiss(it)}>
+                  <XIcon />
+                </IconButton>
+                {it.file && (
+                  <div className="col-[2/4] -mt-2.5">
+                    <button
+                      type="button"
+                      onClick={() => retry(it)}
+                      aria-label={`Try ${it.name} again`}
+                      className={`${ROW_ACTION} -ml-2.5 text-danger hover:bg-danger-soft`}
+                    >
+                      Try again
+                    </button>
                   </div>
-                  {isConfirming && (
-                    <div className="flex flex-wrap items-center gap-2 px-4 pb-3">
-                      <p className="mr-auto text-[13px] text-ink-2">Remove this document from your list?</p>
-                      <button
-                        type="button"
-                        autoFocus
-                        disabled={isDeleting}
-                        onClick={() => remove(doc)}
-                        className="inline-flex min-h-11 items-center rounded-md bg-danger px-3 text-sm font-medium text-white disabled:opacity-60"
-                      >
-                        {isDeleting ? 'Removing…' : 'Remove'}
-                      </button>
-                      <button
-                        type="button"
-                        disabled={isDeleting}
-                        onClick={() => setConfirming(null)}
-                        className="inline-flex min-h-11 items-center rounded-md border border-line-strong px-3 text-sm font-medium text-ink"
-                      >
-                        Keep
-                      </button>
-                    </div>
-                  )}
-                  {rowErrors[doc.id] && (
-                    <p role="alert" className="px-4 pb-3 text-[13px] text-danger">
-                      {rowErrors[doc.id]}
+                )}
+              </li>
+            ) : (
+              <li key={it.id} className={ROW}>
+                <Tile tone="busy" />
+                <div className="min-w-0">
+                  <p className={`${NAME} truncate`} title={it.name}>
+                    {it.name}
+                  </p>
+                  <p className={`${META} text-ink-subtle tabular-nums`}>
+                    {it.phase === 'uploading' ? `Uploading… ${it.pct}%` : 'Reading pages… long files can take a minute.'}
+                  </p>
+                </div>
+                {it.phase === 'uploading' ? (
+                  <div
+                    role="progressbar"
+                    aria-label={`Uploading ${it.name}`}
+                    aria-valuemin={0}
+                    aria-valuemax={100}
+                    aria-valuenow={it.pct}
+                    className={BAR}
+                  >
+                    <span className="block h-full rounded-full bg-accent transition-[width] duration-200" style={{ width: `${it.pct}%` }} />
+                  </div>
+                ) : (
+                  <BusyBar />
+                )}
+              </li>
+            ),
+          )}
+
+          {rows.map((doc) => {
+            const isConfirming = confirming === doc.id
+            const isDeleting = deleting === doc.id
+            const failed = doc.status === 'failed'
+            const tinted = failed || isConfirming
+            return (
+              <li
+                key={doc.id}
+                className={`${ROW} ${tinted ? 'bg-danger-wash' : doc.status === 'ready' ? 'hover:bg-canvas-deep' : ''} ${
+                  failed ? 'mt-1 !items-start' : ''
+                }`}
+                onKeyDown={(e) => {
+                  if (e.key !== 'Escape' || !isConfirming || isDeleting) return
+                  // keep the page from also closing the sheet
+                  e.stopPropagation()
+                  keep(doc.id)
+                }}
+              >
+                <Tile tone={failed ? 'failed' : doc.status === 'processing' ? 'busy' : 'ready'} />
+                <div className="min-w-0 self-center">
+                  {doc.status === 'ready' ? (
+                    // the ::after stretches the click over the whole row
+                    <button
+                      type="button"
+                      onClick={() => onOpenDoc(doc)}
+                      title={`Open ${doc.filename}`}
+                      className={`${NAME} block max-w-full text-left after:absolute after:inset-0 after:rounded-row`}
+                    >
+                      <span className="block truncate">{doc.filename}</span>
+                    </button>
+                  ) : (
+                    <p className={`${NAME} truncate`} title={doc.filename}>
+                      {doc.filename}
                     </p>
                   )}
-                </li>
-              )
-            })}
-          </ul>
-        </div>
+                  {isConfirming ? (
+                    <p className={`${META} text-danger`}>Remove this from your list?</p>
+                  ) : (
+                    <>
+                      {doc.status === 'ready' && (
+                        <p className={`${META} flex items-center gap-[7px] text-ink-subtle tabular-nums`}>
+                          {readyMeta(doc)}
+                          {doc.sample && <Pill title="A shared example that everyone sees">Sample</Pill>}
+                        </p>
+                      )}
+                      {doc.status === 'processing' && <p className={`${META} text-ink-subtle`}>Reading pages…</p>}
+                      {failed && <p className={`${META} text-danger`}>{doc.error || "This PDF couldn't be processed."}</p>}
+                      {notes[doc.id] && !failed && <p className={`${META} text-ink-muted`}>{notes[doc.id]}</p>}
+                    </>
+                  )}
+                </div>
+                {!doc.sample && !isConfirming && (
+                  <IconButton label={`Remove ${doc.filename}`} data-remove={doc.id} onClick={() => setConfirming(doc.id)}>
+                    <TrashIcon />
+                  </IconButton>
+                )}
+                {doc.status === 'processing' && <BusyBar />}
+                {isConfirming && (
+                  <div className="relative col-[2/4] -mt-2.5 flex gap-0.5">
+                    <button
+                      type="button"
+                      autoFocus
+                      data-confirm={doc.id}
+                      disabled={isDeleting}
+                      onClick={() => remove(doc)}
+                      className={`${ROW_ACTION} -ml-2.5 text-danger hover:bg-danger-soft`}
+                    >
+                      {isDeleting ? 'Removing…' : 'Remove'}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={isDeleting}
+                      onClick={() => keep(doc.id)}
+                      className={`${ROW_ACTION} text-ink-muted hover:bg-surface`}
+                    >
+                      Keep
+                    </button>
+                  </div>
+                )}
+                {rowErrors[doc.id] && (
+                  <p role="alert" className="relative col-[2/4] text-note text-danger">
+                    {rowErrors[doc.id]}
+                  </p>
+                )}
+              </li>
+            )
+          })}
+        </ul>
       </div>
     </div>
   )
 }
 
-function TextButton({
-  onClick,
-  label,
-  children,
-}: {
-  onClick: () => void
-  label: string
-  children: React.ReactNode
-}) {
+function readyMeta(doc: DocumentRow) {
+  const pages = doc.pageCount ? `${doc.pageCount} ${doc.pageCount === 1 ? 'page' : 'pages'}` : ''
+  if (doc.sample) return pages || 'Ready'
+  return pages ? `${pages}, your upload` : 'Your upload'
+}
+
+const BAR = 'col-[2/4] -mt-0.5 h-[5px] overflow-hidden rounded-full bg-canvas-deep'
+
+// no real progress to show while the server reads the file
+function BusyBar() {
   return (
-    <button
-      type="button"
-      onClick={onClick}
-      aria-label={label}
-      className="inline-flex min-h-11 items-center text-sm font-medium text-accent-strong underline decoration-accent/40 underline-offset-4 hover:decoration-accent"
-    >
-      {children}
-    </button>
+    <div className={BAR}>
+      <span className="block h-full w-[42%] animate-fill rounded-full bg-accent" />
+    </div>
   )
 }
 
-function StatusMark({ status }: { status: 'ready' | 'processing' | 'failed' }) {
-  if (status === 'processing') {
-    return (
-      <svg aria-hidden="true" viewBox="0 0 16 16" className="spinner mt-1 size-3.5 shrink-0 text-accent" fill="none">
-        <circle cx="8" cy="8" r="6" stroke="currentColor" strokeOpacity="0.25" strokeWidth="2" />
-        <path d="M14 8a6 6 0 00-6-6" stroke="currentColor" strokeWidth="2" strokeLinecap="round" />
-      </svg>
-    )
-  }
-  if (status === 'failed') {
-    return (
-      <svg aria-hidden="true" viewBox="0 0 16 16" className="mt-1 size-3.5 shrink-0 text-danger">
-        <path d="M4 4l8 8M12 4l-8 8" stroke="currentColor" strokeWidth="2" strokeLinecap="round" />
-      </svg>
-    )
-  }
+const TILE = {
+  ready: 'bg-accent-soft text-accent',
+  busy: 'bg-surface',
+  failed: 'bg-danger-soft text-danger',
+}
+
+function Tile({ tone }: { tone: keyof typeof TILE }) {
   return (
-    <svg aria-hidden="true" viewBox="0 0 16 16" className="mt-1 size-3.5 shrink-0 text-accent" fill="none">
-      <path d="M3.5 8.5l3 3 6-7" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
-    </svg>
+    <span className={`grid size-[38px] place-items-center rounded-tile md:size-[34px] ${TILE[tone]}`}>
+      {tone === 'ready' && <DocIcon />}
+      {tone === 'failed' && <AlertIcon />}
+      {tone === 'busy' && (
+        <span aria-hidden="true" className="size-[18px] animate-ring rounded-full border-[2.5px] border-accent-soft border-t-accent" />
+      )}
+    </span>
   )
 }

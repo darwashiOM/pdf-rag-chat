@@ -27,8 +27,8 @@
       onNewChat={conversations.create}   // for the "getting long" notice
       ...document props
     />
-  Chat calls onMessagesChange whenever the list settles (not mid-stream), including when it
-  becomes empty. It does no storage of its own. Saving the same messages twice is a no-op.
+  Chat calls onMessagesChange whenever the list settles (not mid-stream) and does no storage
+  of its own. Saving the same messages twice is a no-op, and an empty list is ignored.
 */
 
 import { useSyncExternalStore } from 'react'
@@ -224,7 +224,10 @@ function parseIndex(raw: string | null): State {
 // the single chat the app used to keep becomes the first conversation
 function migrateLegacy(): ConversationMeta | null {
   const messages = parseMessages(read(LEGACY_KEY))
-  if (messages.length === 0) return null
+  if (messages.length === 0) {
+    drop(LEGACY_KEY)
+    return null
+  }
   const meta: ConversationMeta = { ...blank(), title: titleFrom(messages), messageCount: messages.length }
   if (!write(MESSAGES_KEY + meta.id, serialize(messages))) return null
   drop(LEGACY_KEY)
@@ -324,19 +327,16 @@ function saveMessages(id: string, messages: ChatMessage[]) {
   // deleted while its answer was still streaming
   if (!meta) return
 
+  // nothing empties a chat, so [] is a stale tab or a remount
+  if (messages.length === 0) return
   const key = MESSAGES_KEY + id
-  if (messages.length === 0) {
-    if (meta.messageCount === 0) return
-    drop(key)
-  } else {
-    const raw = serialize(messages)
-    if (raw === read(key)) return
-    if (!write(key, raw)) return
-  }
+  const raw = serialize(messages)
+  if (raw === read(key)) return
+  if (!write(key, raw)) return
 
   const next: ConversationMeta = {
     id,
-    title: messages.length === 0 || meta.title === DEFAULT_TITLE ? titleFrom(messages) : meta.title,
+    title: meta.title === DEFAULT_TITLE ? titleFrom(messages) : meta.title,
     updatedAt: Date.now(),
     messageCount: messages.length,
   }

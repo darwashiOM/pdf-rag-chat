@@ -1,6 +1,7 @@
 import './env'
 import { readFileSync, writeFileSync } from 'node:fs'
-import { splitCitations } from '../lib/citations'
+import { splitCitations, unsupportedFigures } from '../lib/citations'
+import type { Turn } from '../lib/prompt'
 import type { Source } from '../lib/types'
 
 const GOLDEN = 'eval/golden.json'
@@ -11,8 +12,9 @@ type Row = {
   expectFile: string
   expectPages: number[] // any-of; empty means pages not checked yet, any page of the file counts
   mustInclude: string[]
+  mustNotInclude?: string[]
   answerable: boolean
-  history?: string[] // earlier questions in the same chat, for follow-up rows
+  history?: string[] // earlier questions in the same chat, answered for real to build the conversation
   strictPages?: boolean // every cited page must be an expected one, not just one of them
   verified?: boolean
   note?: string
@@ -22,6 +24,8 @@ type Result = {
   row: Row
   retrieval: boolean | null // null when it doesn't apply
   answer: boolean | null
+  figures: string[] // numbers in the answer that its cited sources don't contain
+  uncited: boolean
   detail: string
 }
 
@@ -93,10 +97,9 @@ async function main() {
   const golden = loadGolden()
   if (!process.env.OPEN_AI_KEY) throw new Error('OPEN_AI_KEY is not set')
 
-  const { generateText } = await import('ai')
-  const { openai, CHAT_MODEL } = await import('../lib/openai')
-  const { NOT_FOUND } = await import('../lib/types')
-  const { prepare } = await import('../lib/rag')
+  const { CHAT_MODEL } = await import('../lib/openai')
+  // answer is the same function the chat route calls
+  const { answer, prepare } = await import('../lib/rag')
   const { isNotFound } = await import('../lib/citations')
   const { listDocuments } = await import('../lib/documents')
 
@@ -119,57 +122,67 @@ async function main() {
   for (const row of rows) {
     try {
       const questions = [...(row.history ?? []), row.question]
-      const prepared = await prepare(questions)
-      const sources = prepared?.sources ?? []
-      const retrieval = row.answerable ? sources.some((s) => onExpectedPage(row, s)) : null
+      if (retrievalOnly) {
+        const prepared = await prepare(questions)
+        const retrieval = row.answerable ? (prepared?.sources ?? []).some((s) => onExpectedPage(row, s)) : null
+        if (dump) dumped.push({ question: row.question, answerable: row.answerable, mustInclude: row.mustInclude, context: prepared?.context ?? null })
+        results.push({ row, retrieval, answer: null, figures: [], uncited: false, detail: '' })
+        continue
+      }
+
+      // earlier questions get real answers first, so a follow-up sees what the chat would send
+      const turns: Turn[] = []
+      for (const q of row.history ?? []) {
+        turns.push({ role: 'user', text: q })
+        turns.push({ role: 'assistant', text: (await answer([...turns])).text })
+      }
+      turns.push({ role: 'user', text: row.question })
+      const out = await answer(turns)
+      const { text, sources } = out
+      const retrieval = row.answerable ? out.retrieved.some((s) => onExpectedPage(row, s)) : null
       if (dump) {
         dumped.push({
           question: row.question,
           answerable: row.answerable,
           mustInclude: row.mustInclude,
-          instructions: prepared?.instructions ?? null,
-          context: prepared?.context ?? null,
+          turns,
+          retrieved: out.retrieved.map((c) => `[${c.n}] ${c.filename} p. ${c.page}`),
+          raw: out.raw,
+          guard: out.guard,
+          answer: text,
         })
-      }
-      if (retrievalOnly) {
-        results.push({ row, retrieval, answer: null, detail: '' })
-        continue
       }
 
-      // keep in step with app/api/chat/route.ts
-      let text = NOT_FOUND
-      if (prepared) {
-        // instructions already carry the sources block
-        const out = await generateText({
-          model: openai.chat(CHAT_MODEL),
-          instructions: prepared.instructions,
-          messages: questions.map((content) => ({ role: 'user' as const, content })),
-          temperature: 0,
-          maxOutputTokens: 1500,
-        })
-        text = out.text
-      }
-      if (dump) dumped[dumped.length - 1].answer = text
+      const refused = isNotFound(text)
+      const allCited = citedSources(text, sources)
+      const citedNs = new Set(allCited.map((s) => s.n))
+      const uncited = !refused && allCited.length === 0
+      const figures = refused
+        ? []
+        : unsupportedFigures(text, [...out.retrieved.filter((c) => citedNs.has(c.n)).map((c) => c.content), ...questions])
+      const guarded = out.guard ? ` (guard: ${out.guard})` : ''
 
       if (!row.answerable) {
-        const refused = isNotFound(text)
-        results.push({ row, retrieval, answer: refused, detail: refused ? '' : 'answered instead of refusing' })
+        results.push({ row, retrieval, answer: refused, figures, uncited, detail: refused ? '' : 'answered instead of refusing' })
         continue
       }
       const norm = normalise(text)
       const lacking = row.mustInclude.filter((m) => !norm.includes(normalise(m)))
-      const allCited = citedSources(text, sources)
+      const banned = (row.mustNotInclude ?? []).filter((m) => norm.includes(normalise(m)))
       const cited = allCited.some((s) => onExpectedPage(row, s))
       const stray = row.strictPages ? allCited.filter((s) => !onExpectedPage(row, s)) : []
       const detail = [
-        isNotFound(text) ? 'refused' : lacking.length ? `missing ${lacking.map((m) => `"${m}"`).join(', ')}` : '',
-        !isNotFound(text) && !cited ? 'no citation to an expected page' : '',
+        refused ? `refused${guarded}` : lacking.length ? `missing ${lacking.map((m) => `"${m}"`).join(', ')}` : '',
+        banned.length ? `contains ${banned.map((m) => `"${m}"`).join(', ')}` : '',
+        !refused && !cited ? 'no citation to an expected page' : '',
         stray.length ? `cites p. ${[...new Set(stray.map((s) => s.page))].join(', ')}, which doesn't state the answer` : '',
+        figures.length ? `figures not in the cited sources: ${figures.join(', ')}` : '',
       ].filter(Boolean).join('; ')
-      results.push({ row, retrieval, answer: lacking.length === 0 && cited && stray.length === 0, detail })
+      const ok = lacking.length === 0 && banned.length === 0 && cited && stray.length === 0 && figures.length === 0
+      results.push({ row, retrieval, answer: ok, figures, uncited, detail })
     } catch (e) {
       // one bad row shouldn't hide the rest
-      results.push({ row, retrieval: row.answerable ? false : null, answer: retrievalOnly ? null : false, detail: `error: ${msg(e).split('\n')[0]}` })
+      results.push({ row, retrieval: row.answerable ? false : null, answer: retrievalOnly ? null : false, figures: [], uncited: false, detail: `error: ${msg(e).split('\n')[0]}` })
     }
   }
 
@@ -193,12 +206,14 @@ async function main() {
     total = results.length
     console.log(`answer check      ${pct(answerable.filter((r) => r.answer).length, answerable.length)}`)
     console.log(`refusal accuracy  ${pct(refusals.filter((r) => r.answer).length, refusals.length)}`)
+    console.log(`unsupported figures ${results.filter((r) => r.figures.length).length} shown`)
+    console.log(`uncited answers   ${results.filter((r) => r.uncited).length} shown`)
     console.log(`overall           ${pct(passed, total)}`)
   }
 
   if (dump) {
     writeFileSync(dump, JSON.stringify(dumped, null, 2))
-    console.log(`\nwrote ${dumped.length} prompts to ${dump}`)
+    console.log(`\nwrote ${dumped.length} rows to ${dump}`)
   }
 
   if (total === 0 || passed / total < PASS_RATE) {

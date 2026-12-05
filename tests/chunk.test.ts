@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { chunkPages, embedInput } from '@/lib/chunk'
-import type { PageText } from '@/lib/types'
+import type { PageText, Span } from '@/lib/types'
 
 // numbered sentences so every one is unique
 function sentences(n: number, tag: string): string {
@@ -108,13 +108,13 @@ describe('chunkPages', () => {
 
 describe('embedInput', () => {
   it('prefixes filename and heading', () => {
-    expect(embedInput('trial.pdf', { page: 1, chunkIndex: 0, heading: 'Methods', content: 'Body.' })).toBe(
+    expect(embedInput('trial.pdf', { page: 1, chunkIndex: 0, heading: 'Methods', content: 'Body.', sentences: [] })).toBe(
       'trial.pdf > Methods\nBody.',
     )
   })
 
   it('leaves the heading out when there is none', () => {
-    expect(embedInput('trial.pdf', { page: 1, chunkIndex: 0, heading: null, content: 'Body.' })).toBe(
+    expect(embedInput('trial.pdf', { page: 1, chunkIndex: 0, heading: null, content: 'Body.', sentences: [] })).toBe(
       'trial.pdf\nBody.',
     )
   })
@@ -137,5 +137,65 @@ describe('tables split across chunks', () => {
     const prose = chunks.filter((c) => !c.content.includes('Measure number'))
     expect(prose.length).toBeGreaterThan(0)
     for (const c of prose) expect(c.content).not.toContain(head)
+  })
+})
+
+describe('sentence positions', () => {
+  // one fake span per word: x is its offset in the page, so a box says which text it covers
+  function spansOf(markdown: string): Span[] {
+    return [...markdown.matchAll(/\S+/g)].map((m) => ({
+      start: m.index,
+      end: m.index + m[0].length,
+      x: m.index / 1e4,
+      y: 0.5,
+      w: m[0].length / 1e4,
+      h: 0.01,
+    }))
+  }
+  const markdown = `# Methods\n\n${paragraphs(8, 'a')}\n\nDose | Group\n500 mg | high\n250 mg | low`
+  const chunks = chunkPages([{ page: 1, markdown, spans: spansOf(markdown) }])
+
+  it('splits every chunk into sentences that are all in its content', () => {
+    expect(chunks.length).toBeGreaterThan(1)
+    for (const c of chunks) {
+      expect(c.sentences.length).toBeGreaterThan(0)
+      let from = 0
+      for (const s of c.sentences) {
+        const at = c.content.indexOf(s.text, from)
+        expect(at).toBeGreaterThanOrEqual(from)
+        from = at + s.text.length
+      }
+    }
+  })
+
+  it('gives each sentence the boxes of its own text on the page, overlap included', () => {
+    for (const c of chunks) {
+      for (const s of c.sentences) {
+        // unique sentences, so the page offset is known
+        const at = markdown.indexOf(s.text)
+        expect(at).toBeGreaterThanOrEqual(0)
+        expect(s.rects).toHaveLength(1)
+        // 0.003 of padding each side, kept on the page
+        expect(s.rects[0].x).toBeCloseTo(Math.max(0, at / 1e4 - 0.003), 3)
+        expect(s.rects[0].x + s.rects[0].w).toBeCloseTo((at + s.text.length) / 1e4 + 0.003, 3)
+      }
+    }
+    // the second chunk opens with sentences carried over from the first
+    expect(chunks[0].sentences.map((s) => s.text)).toContain(chunks[1].sentences[0].text)
+  })
+
+  it('keeps table rows and headings as sentences of their own', () => {
+    const texts = chunks.flatMap((c) => c.sentences.map((s) => s.text))
+    expect(texts).toContain('# Methods')
+    expect(texts).toContain('500 mg | high')
+    expect(texts).toContain('250 mg | low')
+  })
+
+  it('still lists sentences when the page has no positions', () => {
+    const [chunk] = chunkPages([{ page: 1, markdown: 'One sentence. And another.' }])
+    expect(chunk.sentences).toEqual([
+      { text: 'One sentence.', rects: [] },
+      { text: 'And another.', rects: [] },
+    ])
   })
 })

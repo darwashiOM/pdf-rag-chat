@@ -90,11 +90,13 @@ const STOP = new Set(
   'a an the of to in on for and or with by at as is are was were be been it its this that these those from than not which who had has have but if into their there also can may should would will'.split(' '),
 )
 const UNITS = new Set(
-  'mg g kg mcg µg μg ml l dl iu mmol nmol ng mm hg cm im iv day hour week month year percent'.split(' '),
+  'mg g kg mcg µg μg ml l dl iu mmol nmol ng mm hg cm im iv day hour week month year'.split(' '),
 )
 const HIGH = 0.4
+const isNumber = (t: string) => /^\d/.test(t)
 
-// lowercase content tokens: numbers without thousands commas, words without a plural s
+// lowercase content tokens: numbers without thousands commas, words cut to a rough stem
+// so "pharyngeal" meets "pharynx" and "recommends" meets "recommended"
 function tokens(text: string): Set<string> {
   const clean = text
     .toLowerCase()
@@ -104,12 +106,10 @@ function tokens(text: string): Set<string> {
   const out = new Set<string>()
   for (const t of clean.match(/\d+(?:\.\d+)?|[a-zµμ]+/g) ?? []) {
     const word = /^[a-zµμ]{4,}$/.test(t) && t.endsWith('s') && !t.endsWith('ss') ? t.slice(0, -1) : t
-    if (!STOP.has(word)) out.add(word)
+    if (!STOP.has(word)) out.add(isNumber(word) ? word : word.slice(0, 6))
   }
   return out
 }
-
-const isNumber = (t: string) => /^\d/.test(t)
 
 // which sentence(s) of one chunk best support the claim. only ever looks inside that chunk
 export function pickSentences(
@@ -142,15 +142,28 @@ export function pickSentences(
   for (let i = 1; i < sentences.length; i++) if (score(i) > score(...best)) best = [i]
   if (score(...best) === 0) return { indexes: [], confidence: 'low' }
 
+  // the same statement can be in a chunk more than once. go by what leads up to each copy,
+  // and if that doesn't settle it mark them all rather than whichever came first
+  const top = score(...best)
+  const ties = sentences.map((_, i) => i).filter((i) => score(i) > top - 1e-9)
+  if (ties.length > 1) {
+    const context = (i: number) => score(...[i - 2, i - 1, i].filter((j) => j >= 0))
+    const most = Math.max(...ties.map(context))
+    best = ties.filter((i) => context(i) > most - 1e-9)
+  }
+
   // two neighbours win only when the claim's figures are split across them
   const single = best
-  for (let i = 0; i + 1 < sentences.length; i++) {
+  for (let i = 0; single.length === 1 && i + 1 < sentences.length; i++) {
     const pair = [i, i + 1]
     if (figures(...pair) > Math.max(figures(i), figures(i + 1), figures(...single)) && score(...pair) > score(...best)) {
       best = pair
     }
   }
-  return { indexes: best, confidence: score(...best) >= HIGH ? 'high' : 'low' }
+  // a lone shared number proves nothing: "NNT was 21" isn't the row with 21/126 in it
+  const words = [...want].filter((t) => !isNumber(t))
+  const wordHit = !words.length || words.some((t) => best.some((i) => have[i].has(t)))
+  return { indexes: best, confidence: score(...best) >= HIGH && wordHit ? 'high' : 'low' }
 }
 
 // what the api sends back, minus the page. null = the document was indexed before positions were saved
@@ -159,7 +172,7 @@ export function highlightFor(claim: string, sentences: Sentence[] | null): Omit<
   const { indexes, confidence } = pickSentences(claim, sentences)
   const picked = indexes.map((i) => sentences[i])
   const rects = picked.flatMap((s) => s.rects)
-  const sentence = picked.map((s) => s.text).join(' ')
+  const sentence = [...new Set(picked.map((s) => s.text))].join(' ')
   if (confidence === 'high' && rects.length) return { rects, sentence, confidence, fallback: false }
   // not sure, or the sentence came from an image: mark the whole passage instead
   return { rects: sentences.flatMap((s) => s.rects), sentence, confidence, fallback: true }

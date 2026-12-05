@@ -3,7 +3,7 @@ import { NOT_FOUND } from '@/lib/types'
 
 import type { Answer } from '@/lib/rag'
 
-const refused: Answer = { text: NOT_FOUND, sources: [], raw: null, guard: null, context: null }
+const refused: Answer = { text: NOT_FOUND, sources: [], raw: null, guard: null, retrieved: [] }
 const answer = vi.hoisted(() => vi.fn())
 vi.mock('@/lib/rag', () => ({ answer }))
 vi.mock('@/lib/session', () => ({ getSessionId: async () => 'session-1' }))

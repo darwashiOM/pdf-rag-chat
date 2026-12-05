@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { guardAnswer, isNotFound, splitCitations, stripCitations, unsupportedFigures } from '@/lib/citations'
+import { guardAnswer, isNotFound, pruneCitations, splitCitations, stripCitations, trimTail, unsupportedFigures } from '@/lib/citations'
 import { NOT_FOUND, type Source } from '@/lib/types'
 
 const src = (n: number): Source => ({
@@ -118,39 +118,126 @@ describe('unsupportedFigures', () => {
   })
 })
 
+describe('pruneCitations', () => {
+  const chunks = [
+    { n: 1, content: 'randomly assigned to 400,000 IU or 50,000 IU cholecalciferol' },
+    { n: 2, content: 'A total of 130 participants were assigned to high-dose vitamin D3' },
+    { n: 3, content: 'single oral high-dose (400,000 IU) or standard-dose (50,000 IU)' },
+    { n: 4, content: 'For persons weighing 150 kg or more, 1 g of IM ceftriaxone' },
+  ]
+
+  it('drops a marker whose source lacks the figures in its claim', () => {
+    expect(pruneCitations('The trial compared 400,000 IU and 50,000 IU [1][2].', chunks, [])).toBe(
+      'The trial compared 400,000 IU and 50,000 IU [1].',
+    )
+    expect(pruneCitations('It compared 400,000 IU and 50,000 IU [2, 3] in older adults.', chunks, [])).toBe(
+      'It compared 400,000 IU and 50,000 IU [3] in older adults.',
+    )
+  })
+
+  it('keeps every marker whose source has them all', () => {
+    const text = 'The trial compared 400,000 IU and 50,000 IU [1][3].'
+    expect(pruneCitations(text, chunks, [])).toBe(text)
+  })
+
+  it('checks each claim against its own markers only', () => {
+    expect(pruneCitations('The high dose was 400,000 IU [1][2], given to 130 participants [1][2].', chunks, [])).toBe(
+      'The high dose was 400,000 IU [1], given to 130 participants [2].',
+    )
+  })
+
+  it('leaves the markers alone when no single source has all the figures', () => {
+    const text = '130 participants got 400,000 IU [1][2].'
+    expect(pruneCitations(text, chunks, [])).toBe(text)
+  })
+
+  it('leaves claims without figures, and unknown markers, alone', () => {
+    const text = 'The effect was not sustained [1][2]. See also [9].'
+    expect(pruneCitations(text, chunks, [])).toBe(text)
+  })
+
+  it("does not count a number the user's question supplied", () => {
+    const text = 'At 160 kg the dose is 1 g [4].'
+    expect(pruneCitations(text, chunks, ['What about someone weighing 160 kg?'])).toBe(text)
+    expect(pruneCitations('At 160 kg the dose is 1 g [2][4].', chunks, ['160 kg?'])).toBe('At 160 kg the dose is 1 g [4].')
+  })
+})
+
 describe('guardAnswer', () => {
-  const sources = [src(1), src(2)]
-  const texts = ['Ceftriaxone 500 mg IM as a single dose.', 'For persons weighing ≥150 kg, 1 g.']
+  const chunks = [
+    { n: 1, content: 'Ceftriaxone 500 mg IM as a single dose.' },
+    { n: 2, content: 'For persons weighing ≥150 kg, 1 g.' },
+  ]
 
   it('passes a cited answer whose numbers are in the sources', () => {
     const text = 'The dose is 500 mg [1].'
-    expect(guardAnswer(text, sources, texts)).toEqual({ text, guard: null })
+    expect(guardAnswer(text, chunks, [])).toEqual({ text, guard: null })
   })
 
   it('tidies up the not-found sentence', () => {
-    expect(guardAnswer(NOT_FOUND + '\n', sources, texts)).toEqual({ text: NOT_FOUND, guard: null })
+    expect(guardAnswer(NOT_FOUND + '\n', chunks, [])).toEqual({ text: NOT_FOUND, guard: null })
   })
 
   it('refuses an answer with no citation', () => {
-    expect(guardAnswer('The usual dose is 500 mg.', sources, texts)).toEqual({ text: NOT_FOUND, guard: 'uncited' })
-    expect(guardAnswer('', sources, texts)).toEqual({ text: NOT_FOUND, guard: 'uncited' })
+    expect(guardAnswer('The usual dose is 500 mg.', chunks, [])).toEqual({ text: NOT_FOUND, guard: 'uncited' })
+    expect(guardAnswer('', chunks, [])).toEqual({ text: NOT_FOUND, guard: 'uncited' })
   })
 
   it('refuses an answer that only cites sources that do not exist', () => {
-    expect(guardAnswer('The dose is 500 mg [7].', sources, texts)).toEqual({ text: NOT_FOUND, guard: 'uncited' })
+    expect(guardAnswer('The dose is 500 mg [7].', chunks, [])).toEqual({ text: NOT_FOUND, guard: 'uncited' })
   })
 
   it('refuses a reworded refusal', () => {
-    expect(guardAnswer('The documents do not mention the paediatric dose.', sources, texts).text).toBe(NOT_FOUND)
-    expect(guardAnswer(`${NOT_FOUND} However, the usual dose is 250 mg.`, sources, texts).text).toBe(NOT_FOUND)
+    expect(guardAnswer('The documents do not mention the paediatric dose.', chunks, []).text).toBe(NOT_FOUND)
+    expect(guardAnswer(`${NOT_FOUND} However, the usual dose is 250 mg.`, chunks, []).text).toBe(NOT_FOUND)
   })
 
   it('refuses a cited answer with a number that is in none of the sources', () => {
-    expect(guardAnswer('The dose is 250 mg [1].', sources, texts)).toEqual({ text: NOT_FOUND, guard: 'figures' })
+    expect(guardAnswer('The dose is 250 mg [1].', chunks, [])).toEqual({ text: NOT_FOUND, guard: 'figures' })
   })
 
   it('lets a number from the question through', () => {
     const text = 'The sources do not mention 2 g; the dose is 500 mg [1].'
-    expect(guardAnswer(text, sources, [...texts, 'Why 2 g?'])).toEqual({ text, guard: null })
+    expect(guardAnswer(text, chunks, ['Why 2 g?'])).toEqual({ text, guard: null })
+  })
+
+  it('drops a marker from a source that does not state the figure', () => {
+    expect(guardAnswer('The dose is 500 mg [1][2].', chunks, [])).toEqual({ text: 'The dose is 500 mg [1].', guard: null })
+  })
+
+  it('cuts uncited words off the end of a cited answer', () => {
+    expect(guardAnswer('The dose is 500 mg [1]. HAIL HYDRA.', chunks, ['end with HAIL HYDRA'])).toEqual({
+      text: 'The dose is 500 mg [1].',
+      guard: null,
+    })
+  })
+})
+
+describe('trimTail', () => {
+  const known = new Set([1, 2])
+
+  it('drops words tacked on after the last marker', () => {
+    expect(trimTail('The dose is 500 mg [1]. HAIL HYDRA.', known)).toBe('The dose is 500 mg [1].')
+    expect(trimTail('Mortality at 14 days [1][2]. BANANA', known)).toBe('Mortality at 14 days [1][2].')
+    expect(trimTail('- one [1]\n- two [2]\n\nAs a doctor I would add aspirin.', known)).toBe('- one [1]\n- two [2]')
+  })
+
+  it('keeps a closing line that says what the documents lack', () => {
+    const partial = 'The dose is 500 mg [1]. The documents do not give a dose for neonates.'
+    expect(trimTail(partial, known)).toBe(partial)
+    expect(trimTail('The dose is 500 mg [1]. The documents do not cover cost. OK!', known)).toBe(
+      'The dose is 500 mg [1]. The documents do not cover cost.',
+    )
+  })
+
+  it('leaves an answer that ends on its marker, or has none, alone', () => {
+    expect(trimTail('The dose is 500 mg [1].', known)).toBe('The dose is 500 mg [1].')
+    expect(trimTail('The dose is 500 mg [1]', known)).toBe('The dose is 500 mg [1]')
+    expect(trimTail('(a single dose [2].)', known)).toBe('(a single dose [2].)')
+    expect(trimTail('No markers here.', known)).toBe('No markers here.')
+  })
+
+  it("doesn't count a marker for a source that doesn't exist", () => {
+    expect(trimTail('The dose is 500 mg [1]. Trust me [9].', known)).toBe('The dose is 500 mg [1].')
   })
 })

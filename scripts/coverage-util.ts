@@ -40,3 +40,21 @@ export function indexProblems(indexes: number[]): string[] {
   for (let i = 0; i < indexes.length; i++) if (!seen.has(i)) problems.push(`missing ${i}`)
   return problems
 }
+
+type Box = { x: number; y: number; w: number; h: number }
+
+// what's wrong with a chunk's saved sentence positions, or null
+export function sentenceProblem(
+  sentences: { text: string; rects: Box[] }[] | null,
+  content: string,
+): string | null {
+  if (!sentences?.length) return 'has no sentences saved'
+  const rects = sentences.flatMap((s) => s.rects)
+  const inside = (r: Box) => r.x >= 0 && r.y >= 0 && r.w > 0 && r.h > 0 && r.x + r.w <= 1.0001 && r.y + r.h <= 1.0001
+  if (!rects.every(inside)) return 'has a box outside the page'
+  // text read off an image has no positions, anything else must
+  const boxless = sentences.filter((s) => s.rects.length === 0)
+  if (boxless.length && !content.includes('Image text (OCR):')) return `has ${boxless.length} sentences without a box`
+  if (rects.length === 0 && !content.startsWith('Image text (OCR):')) return 'has no boxes at all'
+  return null
+}

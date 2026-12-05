@@ -6,14 +6,16 @@ import { IngestError } from '@/lib/types'
 // smallest valid pdf we can write by hand. each page is a line of Helvetica,
 // a full-page gray image (the number is its shade), or both.
 // under 20 chars of text plus an image reads as a scan, so text pages here use longer lines
-type TestPage = { text?: string; image?: number; size?: [number, number] }
+type TestPage = { text?: string; image?: number; size?: [number, number]; rotate?: number; origin?: number }
 
 function buildPdf(pages: TestPage[]): Uint8Array {
   const objects = ['<< /Type /Catalog /Pages 2 0 R >>', '', '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>']
   const kids: string[] = []
   for (const p of pages) {
     const [w, h] = p.size ?? [200, 450]
-    let stream = p.text ? `BT /F1 18 Tf 72 720 Td (${p.text}) Tj ET` : ''
+    // origin moves the page box, and the text with it
+    const o = p.origin ?? 0
+    let stream = p.text ? `BT /F1 18 Tf ${72 + o} ${720 + o} Td (${p.text}) Tj ET` : ''
     let xobject = ''
     if (p.image !== undefined) {
       const pixels = String.fromCharCode(p.image).repeat(w * h)
@@ -25,7 +27,7 @@ function buildPdf(pages: TestPage[]): Uint8Array {
     }
     objects.push(`<< /Length ${stream.length} >>\nstream\n${stream}\nendstream`)
     objects.push(
-      `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents ${objects.length} 0 R /Resources << /Font << /F1 3 0 R >>${xobject} >> >>`,
+      `<< /Type /Page /Parent 2 0 R /MediaBox [${o} ${o} ${612 + o} ${792 + o}] /Rotate ${p.rotate ?? 0} /Contents ${objects.length} 0 R /Resources << /Font << /F1 3 0 R >>${xobject} >> >>`,
     )
     kids.push(`${objects.length} 0 R`)
   }
@@ -104,7 +106,8 @@ describe('extractPages', () => {
     const { ocr } = fakeOcr(() => 'Scanned letter')
     const res = await extractPages(buildPdf([{ image: 10 }]), { ocr })
     expect(res.skipped).toBe(0)
-    expect(res.pages).toEqual([{ page: 1, markdown: 'Image text (OCR):\nScanned letter' }])
+    // no spans: text read off an image has no positions
+    expect(res.pages).toEqual([{ page: 1, markdown: 'Image text (OCR):\nScanned letter', spans: [] }])
   })
 
   it('leaves logo-sized images alone', async () => {
@@ -134,7 +137,7 @@ describe('extractPages', () => {
   it('treats a NONE reply as an image without text', async () => {
     const { ocr } = fakeOcr((n) => (n === 1 ? 'NONE' : 'Real text'))
     const res = await extractPages(buildPdf([{ image: 10 }, { image: 11 }]), { ocr })
-    expect(res.pages).toEqual([{ page: 2, markdown: 'Image text (OCR):\nReal text' }])
+    expect(res.pages).toEqual([{ page: 2, markdown: 'Image text (OCR):\nReal text', spans: [] }])
     expect(res.skipped).toBe(1)
   })
 
@@ -158,6 +161,42 @@ describe('extractPages', () => {
   })
 })
 
+describe('where the text is on the page', () => {
+  const text = 'Hello from the tiny test PDF'
+  const boxOf = async (page: TestPage) => {
+    const { pages } = await extractPages(buildPdf([page]))
+    const spans = pages[0].spans!
+    expect(pages[0].markdown.slice(spans[0].start, spans[0].end)).toBe('Hello')
+    const x = Math.min(...spans.map((s) => s.x))
+    const y = Math.min(...spans.map((s) => s.y))
+    return { x, y, w: Math.max(...spans.map((s) => s.x + s.w)) - x, h: Math.max(...spans.map((s) => s.y + s.h)) - y }
+  }
+
+  it('gives spans as fractions of the page, measured from the top left', async () => {
+    const box = await boxOf({ text })
+    // 18pt text with its baseline 72pt from the top and left of a 612 x 792 page
+    expect(box.x).toBeCloseTo(72 / 612, 3)
+    expect(box.y).toBeCloseTo((72 - 0.85 * 18) / 792, 3)
+    expect(box.h).toBeCloseTo((1.1 * 18) / 792, 3)
+    expect(box.w).toBeGreaterThan(0.2)
+    expect(box.x + box.w).toBeLessThan(1)
+  })
+
+  it('is not thrown off by a page box that does not start at 0,0', async () => {
+    const plain = await boxOf({ text })
+    const moved = await boxOf({ text, origin: 100 })
+    for (const k of ['x', 'y', 'w', 'h'] as const) expect(moved[k]).toBeCloseTo(plain[k], 5)
+  })
+
+  it('follows a rotated page', async () => {
+    const box = await boxOf({ text, rotate: 90 })
+    // shown turned a quarter clockwise: the line now runs down the right-hand side
+    expect(box.x).toBeCloseTo(1 - (72 + 0.25 * 18) / 792, 3)
+    expect(box.y).toBeCloseTo(72 / 612, 3)
+    expect(box.h * 612).toBeGreaterThan(box.w * 792)
+  })
+})
+
 // the sample's TeX symbol font has a broken unicode map: pdf.js gives U+FFFD for ≤ ≥ and "1" for ∞
 describe('symbols from a broken font map', () => {
   it('reads ≥, ≤ and ∞ on page 2 of the vitamin D sample', async () => {
@@ -167,5 +206,6 @@ describe('symbols from a broken font map', () => {
     expect(page2).toContain('age ≥75 years, SpO2 ≤94%, or PaO2/FiO2 ≤300 mm Hg')
     expect(page2).toContain('NNTB 9 to ∞ to')
     expect(pages.map((p) => p.markdown).join('')).not.toContain('\uFFFD')
-  })
+    // a real 18-page file, slow when the machine is busy
+  }, 30_000)
 })

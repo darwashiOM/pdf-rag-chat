@@ -2,9 +2,14 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import Chat from '@/components/Chat'
+import { conversations, DEFAULT_TITLE, useConversations } from '@/components/conversations'
 import DocumentPanel, { readError } from '@/components/DocumentPanel'
+import { DocIcon, MenuIcon } from '@/components/icons'
 import PdfViewer, { type ViewerTarget } from '@/components/PdfViewer'
-import type { DocumentRow } from '@/lib/types'
+import Sidebar, { type SidebarView } from '@/components/Sidebar'
+import IconButton from '@/components/ui/IconButton'
+import { StatusPill } from '@/components/ui/Pill'
+import type { ChatMessage, DocumentRow, Source } from '@/lib/types'
 
 function useMediaQuery(query: string): boolean {
   return useSyncExternalStore(
@@ -35,18 +40,33 @@ async function loadDocs(): Promise<LoadResult> {
   }
 }
 
+function plural(n: number) {
+  return `${n} ${n === 1 ? 'document' : 'documents'}`
+}
+
 export default function Home() {
   const [docs, setDocs] = useState<DocumentRow[] | null>(null)
   const [loadError, setLoadError] = useState<string | null>(null)
-  const [docsOpen, setDocsOpen] = useState(false)
+  const [sheetOpen, setSheetOpen] = useState(false)
+  const [sheetView, setSheetView] = useState<SidebarView>('docs')
   const [viewer, setViewer] = useState<ViewerTarget | null>(null)
+
+  const { list: chats, activeId } = useConversations()
+  const activeChat = chats.find((c) => c.id === activeId)
+  // read once per conversation; Chat is keyed by the id and owns the messages after that
+  const initialMessages = useMemo(() => conversations.loadMessages(activeId), [activeId])
+  const saveMessages = useCallback(
+    (messages: ChatMessage[]) => conversations.saveMessages(activeId, messages),
+    [activeId],
+  )
 
   // layout is CSS; these only decide which panels count as modal
   const isMd = useMediaQuery('(min-width: 768px)')
   const isXl = useMediaQuery('(min-width: 1280px)')
 
+  const chatsButtonRef = useRef<HTMLButtonElement>(null)
   const docsButtonRef = useRef<HTMLButtonElement>(null)
-  const docsCloseRef = useRef<HTMLButtonElement>(null)
+  const sheetCloseRef = useRef<HTMLButtonElement>(null)
   const viewerCloseRef = useRef<HTMLButtonElement>(null)
   const returnFocus = useRef<HTMLElement | null>(null)
 
@@ -93,13 +113,20 @@ export default function Home() {
     }
   }, [])
 
-  const docsModal = docsOpen && !isMd
+  const sheetModal = sheetOpen && !isMd
   const viewerModal = viewer !== null && !isXl
 
-  const closeDocs = useCallback(() => {
-    setDocsOpen(false)
-    docsButtonRef.current?.focus()
+  const openSheet = useCallback((view: SidebarView) => {
+    setSheetView(view)
+    setSheetOpen(true)
   }, [])
+
+  const closeSheet = useCallback(() => {
+    setSheetOpen(false)
+    const opener = (sheetView === 'chats' ? chatsButtonRef : docsButtonRef).current
+    // wait for inert to lift before focusing what's underneath
+    requestAnimationFrame(() => opener?.focus())
+  }, [sheetView])
 
   const closeViewer = useCallback(() => {
     setViewer(null)
@@ -113,30 +140,73 @@ export default function Home() {
 
   const openViewer = useCallback((target: ViewerTarget) => {
     if (!returnFocus.current) returnFocus.current = document.activeElement as HTMLElement | null
-    setDocsOpen(false)
+    setSheetOpen(false)
     setViewer(target)
     // the viewer column narrows the chat, which can push the clicked citation out of view
     requestAnimationFrame(() => returnFocus.current?.scrollIntoView({ block: 'nearest' }))
   }, [])
 
+  // claim is the answer sentence the marker sits in; the viewer uses it to find the sentence to highlight
+  const openCitation = useCallback(
+    ({ source, claim }: { source: Source; claim: string }) =>
+      openViewer({
+        url: source.url,
+        filename: source.filename,
+        page: source.page,
+        cite: { chunkId: source.chunkId, n: source.n, claim },
+      }),
+    [openViewer],
+  )
+
+  // the open page belongs to the chat that cited it
+  const leaveChat = useCallback(() => {
+    returnFocus.current = null
+    setViewer(null)
+    setSheetOpen(false)
+  }, [])
+
+  const newChat = useCallback(() => {
+    leaveChat()
+    conversations.create()
+  }, [leaveChat])
+
+  const selectChat = useCallback(
+    (id: string) => {
+      leaveChat()
+      conversations.select(id)
+    },
+    [leaveChat],
+  )
+
+  const removeChat = useCallback(
+    (id: string) => {
+      if (id === activeId) {
+        returnFocus.current = null
+        setViewer(null)
+      }
+      conversations.remove(id)
+    },
+    [activeId],
+  )
+
   useEffect(() => {
-    if (docsModal) docsCloseRef.current?.focus()
-  }, [docsModal])
+    if (sheetModal) sheetCloseRef.current?.focus()
+  }, [sheetModal, sheetView])
 
   useEffect(() => {
     if (viewer) viewerCloseRef.current?.focus()
   }, [viewer])
 
   useEffect(() => {
-    if (!viewer && !docsModal) return
+    if (!viewer && !sheetModal) return
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== 'Escape') return
       if (viewer) closeViewer()
-      else closeDocs()
+      else closeSheet()
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [viewer, docsModal, closeViewer, closeDocs])
+  }, [viewer, sheetModal, closeViewer, closeSheet])
 
   const readyCount = docs?.filter((d) => d.status === 'ready').length ?? 0
   const processingCount = docs?.filter((d) => d.status === 'processing').length ?? 0
@@ -147,77 +217,124 @@ export default function Home() {
     [docs],
   )
 
+  const docsStatus =
+    docs === null
+      ? loadError
+        ? "Documents didn't load"
+        : 'Loading documents…'
+      : readyCount > 0
+        ? `${plural(readyCount)} ready`
+        : processingCount > 0
+          ? `Reading ${plural(processingCount)}…`
+          : 'No documents yet'
+  const title = activeChat?.title ?? DEFAULT_TITLE
+  const underlay = sheetModal || viewerModal
+
   return (
     <div
-      className={`app-shell flex flex-col overflow-hidden bg-paper md:grid md:grid-rows-1 ${
-        viewer
-          ? 'md:grid-cols-[18rem_minmax(0,1fr)] xl:grid-cols-[18rem_minmax(0,1fr)_minmax(26rem,40vw)]'
-          : 'md:grid-cols-[18rem_minmax(0,1fr)]'
+      className={`app-shell mx-auto flex max-w-[1440px] flex-col overflow-hidden bg-surface md:grid md:grid-cols-[264px_minmax(0,1fr)] md:grid-rows-1 md:gap-3.5 md:bg-transparent md:py-3.5 md:pr-3.5 md:pl-1.5 lg:grid-cols-[300px_minmax(0,1fr)] ${
+        viewer ? 'xl:grid-cols-[300px_minmax(0,1fr)_clamp(380px,32vw,456px)]' : ''
       }`}
     >
-      <header inert={docsModal || viewerModal} className="pt-safe shrink-0 border-b border-line bg-surface md:hidden">
-        <div className="px-safe">
-          <div className="flex items-center gap-2 py-1.5 pl-4 pr-2">
-            <p className="min-w-0 flex-1 truncate text-[17px] font-semibold text-ink">PDF Q&amp;A</p>
-            <button
-              ref={docsButtonRef}
-              type="button"
-              onClick={() => setDocsOpen(true)}
-              aria-haspopup="dialog"
-              aria-expanded={docsOpen}
-              aria-label={
-                docs === null
-                  ? 'Documents'
-                  : `Documents, ${totalCount} in the list, ${readyCount} ready`
-              }
-              className="inline-flex min-h-11 shrink-0 items-center gap-2 rounded-md border border-line-strong bg-surface px-3 text-[15px] font-medium text-ink active:bg-well"
-            >
-              <svg aria-hidden="true" viewBox="0 0 16 16" className="size-4 text-ink-2" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
-                <path d="M4 1.75h5.5L12.5 4.75v9.5h-8.5zM9.25 1.75v3.25h3.25" />
-              </svg>
-              Documents
-              <span
-                className={`min-w-6 rounded-full px-1.5 py-0.5 text-center text-[13px] font-semibold tabular-nums ${
-                  totalCount > 0 ? 'bg-accent text-white' : 'bg-well text-ink-2'
-                }`}
-              >
-                {docs === null ? '…' : totalCount}
-              </span>
-            </button>
-          </div>
-        </div>
-      </header>
-
-      <aside
-        role={docsModal ? 'dialog' : undefined}
-        aria-modal={docsModal || undefined}
-        aria-label="Documents"
+      <Sidebar
+        view={sheetView}
+        open={sheetOpen}
+        modal={sheetModal}
         inert={viewerModal}
-        className={`fixed inset-0 z-40 bg-surface transition-[transform,visibility] duration-200 ease-out md:visible md:static md:z-auto md:translate-y-0 md:border-r md:border-line md:transition-none ${
-          docsOpen ? 'visible translate-y-0' : 'invisible translate-y-6'
-        }`}
+        onClose={closeSheet}
+        closeRef={sheetCloseRef}
+        chats={chats}
+        activeId={activeId}
+        onNewChat={newChat}
+        onSelectChat={selectChat}
+        onRemoveChat={removeChat}
+        docsNote={docs === null ? '' : `${readyCount} ready`}
       >
         <DocumentPanel
           docs={docs}
           loadError={loadError}
           refresh={refresh}
           onOpenDoc={(doc) => openViewer({ url: doc.blobUrl, filename: doc.filename, page: 1 })}
-          onClose={closeDocs}
-          closeRef={docsCloseRef}
         />
-      </aside>
+      </Sidebar>
 
-      <main inert={docsModal || viewerModal} className="min-h-0 min-w-0 flex-1">
-        <Chat
-          docsLoaded={docs !== null}
-          readyCount={readyCount}
-          processingCount={processingCount}
-          sampleNames={sampleNames}
-          docIds={docIds}
-          onCite={(s) => openViewer({ url: s.url, filename: s.filename, page: s.page })}
-          onOpenDocs={() => setDocsOpen(true)}
-          onRefreshDocs={() => void refresh()}
-        />
+      <main
+        inert={underlay}
+        className="min-h-0 min-w-0 flex-1 overflow-hidden bg-surface md:rounded-pane"
+      >
+        {/* one column for header, thread and composer; it centres when the viewer is closed */}
+        <div className="mx-auto flex h-full w-full max-w-[800px] flex-col">
+          <header className="pt-safe shrink-0">
+            <div className="px-safe">
+              <div className="flex items-center gap-1 px-2.5 py-1.5 md:gap-3.5 md:px-[30px] md:pt-[18px] md:pb-3">
+                <IconButton
+                  ref={chatsButtonRef}
+                  label="Chats"
+                  on="surface"
+                  size="lg"
+                  aria-haspopup="dialog"
+                  aria-expanded={sheetOpen && sheetView === 'chats'}
+                  onClick={() => openSheet('chats')}
+                  className="md:hidden"
+                >
+                  <MenuIcon className="size-[21px]" />
+                </IconButton>
+                <div className="min-w-0 flex-1 max-md:px-1">
+                  <h1 className="truncate text-read leading-tight font-bold md:text-title md:tracking-[-0.012em]">
+                    {title}
+                  </h1>
+                  <p className="truncate text-note leading-tight text-ink-subtle md:hidden">{docsStatus}</p>
+                </div>
+                {(activeChat?.messageCount ?? 0) > 0 && (
+                  <StatusPill ok={readyCount > 0} className="max-md:hidden">
+                    {docsStatus}
+                  </StatusPill>
+                )}
+                <button
+                  ref={docsButtonRef}
+                  type="button"
+                  onClick={() => openSheet('docs')}
+                  aria-haspopup="dialog"
+                  aria-expanded={sheetOpen && sheetView === 'docs'}
+                  aria-label={
+                    docs === null ? 'Documents' : `Documents, ${totalCount} in the list, ${readyCount} ready`
+                  }
+                  title="Documents"
+                  className="relative grid size-11 shrink-0 place-items-center rounded-full transition-colors duration-150 hover:bg-canvas md:hidden"
+                >
+                  <DocIcon className="size-[21px]" />
+                  {totalCount > 0 && (
+                    <span
+                      aria-hidden="true"
+                      className="absolute top-[3px] right-px grid h-[18px] min-w-[18px] place-items-center rounded-full bg-accent px-[5px] text-[11px] font-bold text-on-accent tabular-nums"
+                    >
+                      {totalCount}
+                    </span>
+                  )}
+                </button>
+              </div>
+            </div>
+          </header>
+
+          <div className="min-h-0 flex-1">
+            <Chat
+              key={activeId}
+              conversationId={activeId}
+              initialMessages={initialMessages}
+              onMessagesChange={saveMessages}
+              onNewChat={newChat}
+              docsLoaded={docs !== null}
+              readyCount={readyCount}
+              processingCount={processingCount}
+              sampleNames={sampleNames}
+              docIds={docIds}
+              activeCite={viewer?.cite ?? null}
+              onOpenCitation={openCitation}
+              onOpenDocs={() => openSheet('docs')}
+              onRefreshDocs={() => void refresh()}
+            />
+          </div>
+        </div>
       </main>
 
       {viewer && (
@@ -225,9 +342,12 @@ export default function Home() {
           <div
             aria-hidden="true"
             onClick={closeViewer}
-            className="fixed inset-0 z-40 hidden bg-ink/35 md:block xl:hidden"
+            className="fixed inset-0 z-40 hidden bg-scrim md:block xl:hidden"
           />
-          <PdfViewer target={viewer} modal={viewerModal} onClose={closeViewer} closeRef={viewerCloseRef} />
+          {/* full screen on a phone, floating pane on a tablet, third column from xl */}
+          <div className="fixed inset-0 z-50 min-h-0 min-w-0 overflow-hidden bg-warm md:inset-y-3.5 md:right-3.5 md:left-auto md:w-[min(456px,calc(100vw-28px))] md:rounded-pane md:shadow-float xl:static xl:z-auto xl:w-auto xl:shadow-none">
+            <PdfViewer target={viewer} modal={viewerModal} onClose={closeViewer} closeRef={viewerCloseRef} />
+          </div>
         </>
       )}
     </div>

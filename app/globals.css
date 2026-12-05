@@ -15,7 +15,7 @@
            line / line-dashed          hairlines; the drop zone dash
            ok                          ready dot
            scrim                       behind sheets
-  type     font-sans (Figtree). text-micro 12.5 / note 13 / ui 14 / body 15 / read 16 / title 20 / display 34
+  type     font-sans (Figtree). text-micro 12.5 / note 13 / ui 14 / body 15 / lead 15.5 / read 16 / title 20 / display 34
   radius   rounded-pane 30 / field 28 / drop 22 / bubble 22 / card 18 / row 14 / tile 11 / page 6; pills are rounded-full
   shadow   shadow-lip (pill sitting on canvas) / shadow-page (pdf page) / shadow-float (overlay panes)
   motion   ease-soft; duration-150 for hover, duration-200 for panels
@@ -61,6 +61,7 @@
   --text-note: 13px;
   --text-ui: 14px;
   --text-body: 15px;
+  --text-lead: 15.5px;
   --text-read: 16px;
   --text-title: 20px;
   --text-display: 34px;
@@ -145,6 +146,29 @@
   @keyframes veil-in {
     from {
       opacity: 0;
+    }
+  }
+
+  /* drop confirm (documents): the veil holds, then lets go; the tick pops in */
+  --animate-veil-out: veil-out 0.9s ease-in forwards;
+  --animate-pop: pop 0.4s var(--ease-soft) both;
+  @keyframes veil-out {
+    0%,
+    60% {
+      opacity: 1;
+    }
+    100% {
+      opacity: 0;
+    }
+  }
+  @keyframes pop {
+    0% {
+      scale: 0.5;
+      opacity: 0;
+    }
+    60% {
+      scale: 1.12;
+      opacity: 1;
     }
   }
 }

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { compoundsIn, pageToMarkdown } from '@/lib/pdf/markdown'
+import { compoundsIn, pageToMarkdown, pageToMarkdownWithMap } from '@/lib/pdf/markdown'
 import type { TextItem } from '@/lib/types'
 
 // y is PDF space: bigger is higher on the page
@@ -189,5 +189,155 @@ describe('pageToMarkdown', () => {
       700,
     )
     expect(pageToMarkdown(lines).split('\n')).toHaveLength(1)
+  })
+})
+
+describe('spaces the pdf left out', () => {
+  it('puts a space before a unit glued to its number', () => {
+    expect(pageToMarkdown([item('were aged 75years and older, followed for 28days', 50, 700)])).toBe(
+      'were aged 75 years and older, followed for 28 days',
+    )
+  })
+
+  it('leaves words that only look like a unit alone', () => {
+    expect(pageToMarkdown([item('see 7daysaweek.example and COVID-19', 50, 700)])).toBe('see 7daysaweek.example and COVID-19')
+  })
+
+  it('puts a space before a ≥ that sits flush against a word', () => {
+    const md = pageToMarkdown([item('risk factors: age', 50, 700), item('≥', 135, 700), item('75years,', 140, 700)])
+    expect(md).toBe('risk factors: age ≥75 years,')
+  })
+})
+
+describe('wrapped table cells', () => {
+  // 8pt text: lines of one cell are 9.5 apart, rows 12.5
+  const cell = (str: string, x: number, y: number) => item(str, x, y, 8)
+  const caption = cell('Table 2. Effect of allocation on the primary and secondary outcomes of the trial.', 36, 660)
+  const wrappedRow = (y: number, p: string) => [
+    cell('Primary outcome:', 36, y),
+    cell('8/127 (6)', 150, y),
+    cell('14/127 (11)', 240, y),
+    cell('0.57 (0.25 to', 318, y),
+    cell('0.39 (0.16 to 0.99)', 500, y),
+    cell('14-day overall', 36, y - 9.5),
+    cell('1.32) 0.19', 322, y - 9.5),
+    cell(p, 520, y - 9.5),
+    cell('mortality', 36, y - 19),
+  ]
+
+  it('puts each wrapped piece back in its column', () => {
+    const md = pageToMarkdown([caption, ...wrappedRow(640, '0.049'), ...wrappedRow(608.5, '0.03')])
+    expect(md.split('\n').slice(-2)).toEqual([
+      'Primary outcome: 14-day overall mortality | 8/127 (6) | 14/127 (11) | 0.57 (0.25 to 1.32) 0.19 | 0.39 (0.16 to 0.99) 0.049',
+      'Primary outcome: 14-day overall mortality | 8/127 (6) | 14/127 (11) | 0.57 (0.25 to 1.32) 0.19 | 0.39 (0.16 to 0.99) 0.03',
+    ])
+  })
+
+  it('maps the folded pieces to where they are drawn', () => {
+    const { markdown, spans } = pageToMarkdownWithMap([caption, ...wrappedRow(640, '0.049')])
+    const at = markdown.indexOf('0.049')
+    const span = spans.find((s) => s.start === at)!
+    expect(span.x).toBe(520)
+    expect(span.y).toBeCloseTo(640 - 9.5 - 2, 5)
+  })
+
+  it('never glues separate rows together, however tight they are', () => {
+    // a compact table with an empty cell: fewer cells and a small gap, but nothing left unfinished
+    const md = pageToMarkdown([
+      caption,
+      cell('Ceftriaxone', 36, 640),
+      cell('500 mg', 200, 640),
+      cell('single dose', 320, 640),
+      cell('Cefixime', 36, 630.5),
+      cell('800 mg', 200, 630.5),
+      cell('Gentamicin', 36, 621),
+      cell('240 mg', 200, 621),
+      cell('single dose', 320, 621),
+    ])
+    expect(md).toContain('Ceftriaxone | 500 mg | single dose\nCefixime | 800 mg\nGentamicin | 240 mg | single dose')
+  })
+
+  it('leaves a short row alone when rows are evenly spaced', () => {
+    const md = pageToMarkdown([
+      caption,
+      cell('Hazard ratio (95% CI):', 36, 640),
+      cell('0.39', 200, 640),
+      cell('0.56', 320, 640),
+      cell('Deaths', 36, 627.5),
+      cell('8', 200, 627.5),
+    ])
+    expect(md).toContain('Hazard ratio (95% CI): | 0.39 | 0.56\nDeaths | 8')
+  })
+})
+
+describe('pageToMarkdownWithMap', () => {
+  const lookup = (items: TextItem[], word: string) => {
+    const { markdown, spans } = pageToMarkdownWithMap(items)
+    const at = markdown.indexOf(word)
+    return spans.find((s) => s.start <= at && at < s.end)!
+  }
+
+  it('gives the same markdown as pageToMarkdown', () => {
+    const items = [item('Methods', 50, 730, 16), ...body, item('• Ceftriaxone 500 mg', 50, 650)]
+    expect(pageToMarkdownWithMap(items).markdown).toBe(pageToMarkdown(items))
+  })
+
+  it('has nothing for an empty page', () => {
+    expect(pageToMarkdownWithMap([])).toEqual({ markdown: '', spans: [] })
+  })
+
+  it('maps a word to its own item, on its own line', () => {
+    const span = lookup(body, 'mortality')
+    // baseline 688 at 10pt: the box hangs a little below it
+    expect(span.y).toBeCloseTo(685.5, 5)
+    expect(span.h).toBeCloseTo(11, 5)
+    // somewhere inside the second item, past the words before it
+    expect(span.x).toBeGreaterThan(50 + 100)
+    expect(span.x + span.w).toBeLessThan(50 + body[1].width)
+  })
+
+  it('covers a whole item with its words', () => {
+    const { spans } = pageToMarkdownWithMap([body[0]])
+    expect(spans[0].x).toBe(50)
+    const last = spans.at(-1)!
+    expect(last.x + last.w).toBeCloseTo(50 + body[0].width, 5)
+  })
+
+  it('tells two copies of the same sentence apart', () => {
+    const { markdown, spans } = pageToMarkdownWithMap([
+      item('The dose is 500 mg.', 50, 700),
+      item('The dose is 500 mg.', 50, 600),
+    ])
+    const second = markdown.lastIndexOf('500')
+    expect(second).toBeGreaterThan(markdown.indexOf('500'))
+    expect(spans.find((s) => s.start === markdown.indexOf('500'))!.y).toBeCloseTo(697.5, 5)
+    expect(spans.find((s) => s.start === second)!.y).toBeCloseTo(597.5, 5)
+  })
+
+  it('maps both halves of a word rejoined across lines', () => {
+    const { markdown, spans } = pageToMarkdownWithMap([
+      item('a cause of pelvic inflamma-', 50, 700),
+      item('tory disease and infertility', 50, 688),
+    ])
+    const at = markdown.indexOf('inflammatory')
+    const halves = spans.filter((s) => s.start < at + 12 && s.end > at)
+    expect(halves.map((s) => s.y)).toEqual([697.5, 685.5])
+    expect(halves[1].start).toBe(at + 'inflamma'.length)
+  })
+
+  it('skips the characters markdown added', () => {
+    const { markdown, spans } = pageToMarkdownWithMap([item('Methods', 50, 730, 16), ...body, item('• Ceftriaxone 500 mg', 50, 650)])
+    expect(markdown.startsWith('# Methods')).toBe(true)
+    expect(spans[0].start).toBe(2)
+    expect(lookup([item('• Ceftriaxone 500 mg', 50, 650)], 'Ceftriaxone').start).toBe(2)
+    for (const s of spans) expect(markdown.slice(s.start, s.end)).toMatch(/^\S+$/)
+  })
+
+  it('maps the right-hand column to the right of the page', () => {
+    const left = column(Array.from({ length: 8 }, (_, i) => `Left column line number ${i} of the text.`), 40, 700)
+    const right = column(Array.from({ length: 8 }, (_, i) => `Right column line number ${i} of the text.`), 320, 700)
+    const span = lookup([...left, ...right], 'Right column line number 3')
+    expect(span.x).toBe(320)
+    expect(span.y).toBeCloseTo(700 - 36 - 2.5, 5)
   })
 })

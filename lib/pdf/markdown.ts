@@ -5,7 +5,16 @@ import type { TextItem } from '@/lib/types'
 // one per character: the item it came from and where in its str. null = text we added
 type Src = { it: TextItem; c: number } | null
 type Mapped = { text: string; src: Src[] }
-type Line = Mapped & { items: TextItem[]; x0: number; x1: number; y: number; size: number; row: boolean }
+type Line = Mapped & {
+  items: TextItem[]
+  x0: number
+  x1: number
+  y: number
+  size: number
+  row: boolean
+  // baseline of the last line, when wrapped lines were folded into this one
+  bottom?: number
+}
 
 // a run of the markdown and the box it was drawn in (still PDF space)
 export type PdfSpan = { start: number; end: number; x: number; y: number; w: number; h: number }
@@ -19,6 +28,12 @@ const CELL_GAP = 1.5
 
 const BULLET = /^[•◦▪▫■□●○‣⁃∙·]\s*/
 const NUMBERED = /^\d{1,2}[.)]\s+\S/
+
+// "75years": typeset with a sliver of kerning where the space should be, too thin for pdf.js to see
+const GLUED_UNIT = /(?<=\d)(?=(?:years?|months?|weeks?|days?|hours?)\b)/
+
+// how tight a wrapped line sits under its row, in font sizes. rows of their own are further apart
+const WRAP_GAP = 1.3
 
 const blank = (it: TextItem) => it.str.trim() === ''
 const bucket = (size: number) => Math.round(size * 2) / 2
@@ -35,9 +50,9 @@ function commonSize(items: TextItem[]): number {
   return best
 }
 
-function append(to: Mapped, str: string, it?: TextItem) {
+function append(to: Mapped, str: string, it?: TextItem, from = 0) {
   to.text += str
-  for (let c = 0; c < str.length; c++) to.src.push(it ? { it, c } : null)
+  for (let c = 0; c < str.length; c++) to.src.push(it ? { it, c: from + c } : null)
 }
 
 // collapse runs of whitespace and trim, keeping src in step
@@ -69,8 +84,19 @@ function buildLine(items: TextItem[]): Line {
     if (gap > CELL_GAP * it.fontSize && !blank(it)) {
       append(raw, ' | ')
       row = true
-    } else if (gap > 0.15 * it.fontSize) append(raw, ' ')
-    append(raw, it.str, blank(it) ? undefined : it)
+    } else if (gap > 0.15 * it.fontSize || (/^[≥≤]/.test(it.str) && /\w$/.test(raw.text))) {
+      // a symbol set in its own font can sit flush against the word before it: "age≥75"
+      append(raw, ' ')
+    }
+    if (blank(it)) append(raw, it.str)
+    else {
+      let c = 0
+      for (const part of it.str.split(GLUED_UNIT)) {
+        if (c) append(raw, ' ')
+        append(raw, part, it, c)
+        c += part.length
+      }
+    }
     if (!blank(it)) end = it.x + it.width
   }
   return {
@@ -98,6 +124,86 @@ function toLines(items: TextItem[]): Line[] {
     .filter((g) => !g.every(blank))
     .map(buildLine)
     .sort((a, b) => b.y - a.y)
+}
+
+type Cell = Mapped & { x0: number; x1: number }
+
+function cellsOf(line: Mapped): Cell[] {
+  const cells: Cell[] = []
+  let from = 0
+  for (const text of line.text.split(' | ')) {
+    const src = line.src.slice(from, from + text.length)
+    const its = src.flatMap((s) => (s ? [s.it] : []))
+    cells.push({
+      text,
+      src,
+      x0: Math.min(...its.map((it) => it.x)),
+      x1: Math.max(...its.map((it) => it.x + it.width)),
+    })
+    from += text.length + 3
+  }
+  return cells
+}
+
+// "0.57 (0.25 to" or "Primary outcome:" can't be a whole cell
+const unfinished = (text: string) => text.endsWith(':') || text.split('(').length > text.split(')').length
+
+type OpenRow = { cells: Cell[]; gap: number; wrapped: boolean }
+
+// the row's cell each piece of this line belongs under, or null if the line isn't the row wrapping.
+// strict on purpose: gluing two real rows together would pair numbers with the wrong label
+function wrapTargets(open: OpenRow, row: Line, line: Line, gap: number): Cell[] | null {
+  if (line.size !== row.size || gap <= 0 || gap > WRAP_GAP * row.size || gap >= 0.85 * open.gap) return null
+  const pieces = cellsOf(line)
+  if (pieces.length >= open.cells.length) return null
+  const under = pieces.map((p) => open.cells.filter((c) => p.x0 < c.x1 && p.x1 > c.x0))
+  if (under.some((cells) => cells.length !== 1)) return null
+  const targets = under.map((cells) => cells[0])
+  if (new Set(targets).size !== targets.length) return null
+  return open.wrapped || targets.some((c) => unfinished(c.text)) ? targets : null
+}
+
+// a table cell that wraps comes out as extra lines under its row: put each piece back in its column,
+// so a P value stays with the row it belongs to
+function foldWrappedCells(lines: Line[]): Line[] {
+  const out: Line[] = []
+  let open: OpenRow | null = null
+  let prev: Line | null = null
+  for (const line of lines) {
+    const gap = prev ? prev.y - line.y : Infinity
+    const row = out.at(-1)
+    const targets = open && row ? wrapTargets(open, row, line, gap) : null
+    if (open && row && targets) {
+      cellsOf(line).forEach((piece, i) => {
+        const cell = targets[i]
+        append(cell, ' ')
+        cell.text += piece.text
+        cell.src.push(...piece.src)
+        cell.x0 = Math.min(cell.x0, piece.x0)
+        cell.x1 = Math.max(cell.x1, piece.x1)
+      })
+      open.wrapped = true
+      const joined: Mapped = { text: '', src: [] }
+      open.cells.forEach((cell, i) => {
+        if (i) append(joined, ' | ')
+        joined.text += cell.text
+        joined.src.push(...cell.src)
+      })
+      out[out.length - 1] = {
+        ...row,
+        ...joined,
+        items: [...row.items, ...line.items],
+        x0: Math.min(row.x0, line.x0),
+        x1: Math.max(row.x1, line.x1),
+        bottom: line.y,
+      }
+    } else {
+      out.push(line)
+      open = line.row ? { cells: cellsOf(line), gap, wrapped: false } : null
+    }
+    prev = line
+  }
+  return out
 }
 
 // x of the empty strip between two text columns, if the page has one
@@ -221,6 +327,17 @@ function charWidth(ch: string): number {
 // one span per word, so cutting a sentence out of a line only ever cuts between words
 function toSpans({ text, src }: Mapped): PdfSpan[] {
   const spans: PdfSpan[] = []
+  // running width of each item's characters, as a share of the item
+  const sums = new Map<TextItem, number[]>()
+  const upTo = (it: TextItem, c: number) => {
+    let sum = sums.get(it)
+    if (!sum) {
+      sum = [0]
+      for (let k = 0; k < it.str.length; k++) sum.push(sum[k] + charWidth(it.str[k]))
+      sums.set(it, sum)
+    }
+    return (it.width * sum[c]) / sum[it.str.length]
+  }
   let i = 0
   while (i < src.length) {
     const first = src[i]
@@ -231,15 +348,12 @@ function toSpans({ text, src }: Mapped): PdfSpan[] {
     let j = i + 1
     while (text[j] !== ' ' && src[j]?.it === first.it && src[j]!.c === src[j - 1]!.c + 1) j++
     const { it } = first
-    const widths = [...it.str].map(charWidth)
-    const total = widths.reduce((a, b) => a + b, 0)
-    const upTo = (c: number) => (it.width * widths.slice(0, c).reduce((a, b) => a + b, 0)) / total
-    const from = upTo(first.c)
+    const from = upTo(it, first.c)
     spans.push({
       start: i,
       end: j,
       x: it.x + from,
-      w: upTo(src[j - 1]!.c + 1) - from,
+      w: upTo(it, src[j - 1]!.c + 1) - from,
       // y is the baseline: leave room for descenders below and capitals above
       y: it.y - 0.25 * it.fontSize,
       h: 1.1 * it.fontSize,
@@ -258,14 +372,14 @@ export function pageToMarkdownWithMap(
   items: TextItem[],
   compounds = new Set<string>(),
 ): { markdown: string; spans: PdfSpan[] } {
-  const lines = readingOrder(items.filter((it) => it.str !== ''))
+  const lines = foldWrappedCells(readingOrder(items.filter((it) => it.str !== '')))
   if (!lines.length) return { markdown: '', spans: [] }
   const body = commonSize(lines.flatMap((l) => l.items))
 
   const blocks: Line[][] = []
   let prev: Line | null = null
   for (const line of lines) {
-    const gap = prev ? prev.y - line.y : 0
+    const gap = prev ? (prev.bottom ?? prev.y) - line.y : 0
     const sameBlock =
       prev &&
       line.size === prev.size &&

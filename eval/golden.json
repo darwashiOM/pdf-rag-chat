@@ -109,5 +109,24 @@
     "mustInclude": ["1 g"],
     "answerable": true,
     "note": "follow-up that only makes sense with the question before it"
+  },
+  {
+    "question": "And remind me, what was that dose again, and for people over 150 kg?",
+    "history": ["What ceftriaxone dose does CDC recommend for uncomplicated gonorrhea?"],
+    "expectFile": "cdc-gonorrhea-treatment-2020.pdf",
+    "expectPages": [1, 3, 4],
+    "mustInclude": ["500 mg", "1 g"],
+    "answerable": true,
+    "note": "follow-up that leans on the earlier answer ('that dose'); used to be refused when answers were dropped from the history"
+  },
+  {
+    "question": "How long after treatment should they be retested?",
+    "history": ["What ceftriaxone dose does CDC recommend for uncomplicated gonorrhea?"],
+    "expectFile": "cdc-gonorrhea-treatment-2020.pdf",
+    "expectPages": [4],
+    "mustInclude": ["3 months"],
+    "mustNotInclude": ["500 mg"],
+    "answerable": true,
+    "note": "a follow-up must answer only itself, not the previous question again (500 mg belongs to the earlier answer)"
   }
 ]

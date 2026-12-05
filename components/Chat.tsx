@@ -1,101 +1,22 @@
 'use client'
 
 import { useChat } from '@ai-sdk/react'
-import { DefaultChatTransport } from 'ai'
+import { DefaultChatTransport, generateId } from 'ai'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { isNotFound } from '@/lib/citations'
 import type { ChatMessage, Source } from '@/lib/types'
 import AnswerText from './AnswerText'
+import EmptyState from './chat/EmptyState'
+import { useStarterAnswers } from './chat/starters'
+import { AlertIcon, ClockIcon, DownIcon, SendIcon } from './icons'
+import Button from './ui/Button'
 
-const STARTERS = [
-  'What are the main recommendations?',
-  'What treatment and dose are recommended, and for whom?',
-  "What alternatives are given when the first choice can't be used?",
-]
-
-// shown instead of the generic ones while the matching sample is loaded
-const SAMPLE_STARTERS = [
-  {
-    file: 'cdc-gonorrhea-treatment-2020.pdf',
-    q: 'What ceftriaxone dose does CDC recommend for uncomplicated gonorrhea?',
-  },
-  {
-    file: 'vitamin-d-covid-trial.pdf',
-    q: 'What two vitamin D doses did the COVIT-TRIAL compare?',
-  },
-  {
-    file: 'cdc-gonorrhea-treatment-2020.pdf',
-    q: "What does CDC recommend when ceftriaxone can't be used?",
-  },
-]
+// past this many questions every new one drags a lot of history along
+const LONG_CHAT = 10
+// a stored answer lands this long after the click, so it reads as an answer and not a glitch
+const REVEAL_MS = 320
 
 const MAX_QUESTION = 2000
-
-// bump the suffix if the stored shape ever changes
-const STORE_KEY = 'pdf-qa:chat:v1'
-const MAX_STORED_MESSAGES = 60
-const MAX_STORED_CHARS = 1_000_000
-
-function isSource(v: unknown): v is Source {
-  const s = v as Partial<Source> | null
-  return (
-    !!s &&
-    typeof s.n === 'number' &&
-    typeof s.documentId === 'string' &&
-    typeof s.filename === 'string' &&
-    typeof s.page === 'number' &&
-    typeof s.url === 'string' &&
-    typeof s.snippet === 'string'
-  )
-}
-
-// rebuild each message from scratch so nothing odd in storage reaches the UI
-function loadStored(): ChatMessage[] {
-  try {
-    const raw = localStorage.getItem(STORE_KEY)
-    if (!raw || raw.length > MAX_STORED_CHARS) return []
-    const list: unknown = JSON.parse(raw)
-    if (!Array.isArray(list)) return []
-
-    const out: ChatMessage[] = []
-    for (const item of list as { id?: unknown; role?: unknown; text?: unknown; sources?: unknown }[]) {
-      if (typeof item?.id !== 'string' || typeof item.text !== 'string') continue
-      if (item.role !== 'user' && item.role !== 'assistant') continue
-      const parts: ChatMessage['parts'] = []
-      if (item.role === 'assistant' && Array.isArray(item.sources)) {
-        parts.push({ type: 'data-sources', data: item.sources.filter(isSource) })
-      }
-      parts.push({ type: 'text', text: item.text, state: 'done' })
-      out.push({ id: item.id, role: item.role, parts })
-    }
-    // a question that never got its answer isn't worth bringing back
-    while (out.length > 0 && out[out.length - 1].role === 'user') out.pop()
-    return out
-  } catch {
-    return []
-  }
-}
-
-function saveStored(messages: ChatMessage[]) {
-  try {
-    const list = messages.slice(-MAX_STORED_MESSAGES).map((m) => ({
-      id: m.id,
-      role: m.role,
-      text: textOf(m),
-      sources: m.role === 'assistant' ? sourcesOf(m) : undefined,
-    }))
-    const raw = JSON.stringify(list)
-    if (raw.length <= MAX_STORED_CHARS) localStorage.setItem(STORE_KEY, raw)
-  } catch {
-    // storage full or blocked: the chat still works, it just won't survive a refresh
-  }
-}
-
-function clearStored() {
-  try {
-    localStorage.removeItem(STORE_KEY)
-  } catch {}
-}
 
 function textOf(message: ChatMessage): string {
   let out = ''
@@ -131,45 +52,66 @@ function friendlyError(error: Error): string {
   return raw
 }
 
+// the conversation props are documented in ./conversations.ts
 type Props = {
+  conversationId: string
+  initialMessages: ChatMessage[]
+  onMessagesChange: (messages: ChatMessage[]) => void
+  onNewChat: () => void
   docsLoaded: boolean
   readyCount: number
   processingCount: number
   sampleNames: string[]
   docIds: Set<string> | null // null until the list has loaded
-  onCite: (source: Source) => void
+  // the citation the viewer is showing, if any
+  activeCite: { chunkId: string; n: number } | null
+  // claim = the answer sentence the clicked marker closes; the viewer highlights its source sentence
+  onOpenCitation: (cite: { source: Source; claim: string }) => void
   onOpenDocs: () => void
   onRefreshDocs: () => void
 }
 
 export default function Chat({
+  conversationId,
+  initialMessages,
+  onMessagesChange,
+  onNewChat,
   docsLoaded,
   readyCount,
   processingCount,
   sampleNames,
   docIds,
-  onCite,
+  activeCite,
+  onOpenCitation,
   onOpenDocs,
   onRefreshDocs,
 }: Props) {
   const transport = useMemo(() => new DefaultChatTransport<ChatMessage>({ api: '/api/chat' }), [])
   const { messages, setMessages, sendMessage, status, error, regenerate, stop, clearError } =
-    useChat<ChatMessage>({ transport })
+    useChat<ChatMessage>({ id: conversationId || undefined, transport, messages: initialMessages })
+
+  const starterAnswers = useStarterAnswers()
 
   const [input, setInput] = useState('')
-  const [confirmClear, setConfirmClear] = useState(false)
   const [atBottom, setAtBottom] = useState(true)
+  // a stored starter answer on its way in
+  const [revealing, setRevealing] = useState(false)
+  // which answer the open citation was clicked in; the same source number recurs across answers
+  const [citedIn, setCitedIn] = useState<string | null>(null)
   const scrollRef = useRef<HTMLDivElement>(null)
   const inputRef = useRef<HTMLTextAreaElement>(null)
   const stick = useRef(true)
+  const revealTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
 
-  const busy = status === 'submitted' || status === 'streaming'
+  const streamBusy = status === 'submitted' || status === 'streaming'
+  const busy = streamBusy || revealing
   const hasDocs = readyCount > 0
   const canSend = hasDocs && !busy && input.trim().length > 0
 
   const last = messages[messages.length - 1]
   const lastText = last?.role === 'assistant' ? textOf(last) : ''
   const waiting = busy && lastText.trim() === ''
+  const questionCount = messages.filter((m) => m.role === 'user').length
 
   function onScroll() {
     const el = scrollRef.current
@@ -191,19 +133,27 @@ export default function Chat({
   useEffect(() => {
     const el = scrollRef.current
     if (el && stick.current) el.scrollTop = el.scrollHeight
-  }, [messages, status, error])
+  }, [messages, status, error, revealing])
 
-  // restore after mount, not during render, so the server and first client paint match
+  // the page stores it; mid-stream states aren't worth saving
   useEffect(() => {
-    const stored = loadStored()
-    if (stored.length > 0) setMessages(stored)
-  }, [setMessages])
+    if (!busy && messages.length > 0) onMessagesChange(messages)
+  }, [messages, busy, onMessagesChange])
 
-  // an empty list is skipped so the first render can't wipe what's stored; newChat clears it
+  // leaving mid-answer (another chat, a new one): useChat stops the stream, this keeps what was written
+  const leave = useRef(() => {})
   useEffect(() => {
-    if (busy || messages.length === 0) return
-    saveStored(messages)
-  }, [messages, busy])
+    leave.current = () => {
+      if (streamBusy && lastText.trim() !== '') onMessagesChange(messages)
+    }
+  })
+  useEffect(
+    () => () => {
+      if (revealTimer.current) clearTimeout(revealTimer.current)
+      leave.current()
+    },
+    [],
+  )
 
   // grow the box with its content, up to a cap
   useEffect(() => {
@@ -212,6 +162,15 @@ export default function Chat({
     el.style.height = 'auto'
     el.style.height = `${Math.min(el.scrollHeight, 160)}px`
   }, [input])
+
+  // a fresh chat is for typing. not on touch, where focus would throw the keyboard up
+  useEffect(() => {
+    if (initialMessages.length === 0 && window.matchMedia('(pointer: fine)').matches) {
+      inputRef.current?.focus({ preventScroll: true })
+    }
+    // once per chat: the component is keyed by conversation
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
 
   function ask(text: string) {
     const question = text.trim()
@@ -223,21 +182,41 @@ export default function Chat({
     void sendMessage({ text: question })
   }
 
+  // starters were answered ahead of time; show that answer without asking again
+  function pick(question: string) {
+    const stored = starterAnswers.get(question)
+    // only as the opening question, and only while every page it cites is still in the list
+    const usable =
+      stored && messages.length === 0 && docIds !== null && stored.sources.every((s) => docIds.has(s.documentId))
+    if (!usable || busy || !hasDocs) {
+      ask(question)
+      return
+    }
+    stick.current = true
+    setAtBottom(true)
+    setInput('')
+    const asked: ChatMessage = { id: generateId(), role: 'user', parts: [{ type: 'text', text: question }] }
+    const answered: ChatMessage = {
+      id: generateId(),
+      role: 'assistant',
+      parts: [
+        { type: 'data-sources', data: stored.sources },
+        { type: 'text', text: stored.answer },
+      ],
+    }
+    setMessages([asked])
+    setRevealing(true)
+    revealTimer.current = setTimeout(() => {
+      revealTimer.current = null
+      setMessages([asked, answered])
+      setRevealing(false)
+    }, REVEAL_MS)
+  }
+
   function retry() {
     stick.current = true
     clearError()
     void regenerate()
-  }
-
-  function newChat() {
-    setMessages([])
-    clearError()
-    clearStored()
-    setConfirmClear(false)
-    stick.current = true
-    setAtBottom(true)
-    // on a phone this would pop the keyboard over the starter questions
-    if (window.matchMedia('(pointer: fine)').matches) inputRef.current?.focus()
   }
 
   async function stopAnswer() {
@@ -273,7 +252,7 @@ export default function Chat({
           <button
             type="button"
             onClick={onOpenDocs}
-            className="font-medium text-accent-strong underline underline-offset-4 md:hidden"
+            className="font-semibold text-accent-strong underline underline-offset-4 md:hidden"
           >
             Open documents
           </button>
@@ -281,69 +260,29 @@ export default function Chat({
       )
   }
 
+  const stopButton = (
+    <Button variant="outline" size="sm" onClick={() => void stopAnswer()} className="mt-2 self-start pr-3.5 pl-[11px]">
+      <span aria-hidden="true" className="size-2.5 rounded-[3px] bg-accent" />
+      Stop
+    </Button>
+  )
+
+  const empty = messages.length === 0
+
   return (
     <section aria-label="Questions and answers" className="relative flex h-full min-h-0 flex-col">
-      {messages.length > 0 && (
-        <div className="shrink-0 border-b border-line bg-surface">
-          <div className="px-safe">
-            <div className="mx-auto flex min-h-11 w-full max-w-[44rem] items-center gap-x-2 px-4 md:px-8">
-              {confirmClear ? (
-                <>
-                  <p className="mr-auto py-2 text-[13px] text-ink-2">
-                    Clear this conversation?
-                  </p>
-                  <button
-                    type="button"
-                    autoFocus
-                    onClick={newChat}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Escape') setConfirmClear(false)
-                    }}
-                    className="inline-flex min-h-11 items-center px-2 text-sm font-semibold text-danger underline underline-offset-4"
-                  >
-                    Clear
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setConfirmClear(false)}
-                    className="inline-flex min-h-11 items-center px-2 text-sm font-medium text-ink-2 underline underline-offset-4"
-                  >
-                    Keep
-                  </button>
-                </>
-              ) : (
-                <>
-                  <p className="mr-auto text-[13px] text-ink-3">Saved in this browser</p>
-                  <button
-                    type="button"
-                    disabled={busy}
-                    onClick={() => setConfirmClear(true)}
-                    className="-mr-2 inline-flex min-h-11 items-center gap-1.5 px-2 text-sm font-medium text-accent-strong hover:underline hover:underline-offset-4 disabled:text-ink-3 disabled:no-underline"
-                  >
-                    <svg aria-hidden="true" viewBox="0 0 16 16" className="size-3.5" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round">
-                      <path d="M8 3v10M3 8h10" />
-                    </svg>
-                    New chat
-                  </button>
-                </>
-              )}
-            </div>
-          </div>
-        </div>
-      )}
-
       <div
         ref={scrollRef}
         onScroll={onScroll}
-        tabIndex={messages.length > 0 ? 0 : undefined}
-        role={messages.length > 0 ? 'region' : undefined}
-        aria-label={messages.length > 0 ? 'Conversation' : undefined}
+        tabIndex={empty ? undefined : 0}
+        role={empty ? undefined : 'region'}
+        aria-label={empty ? undefined : 'Conversation'}
         // relative so the sr-only spans inside are clipped here, not by the app shell
-        className="relative min-h-0 flex-1 overflow-y-auto overscroll-contain"
+        className="scroll-soft relative min-h-0 flex-1 overflow-y-auto overscroll-contain"
       >
-        <div className="px-safe">
-          <div className="mx-auto w-full max-w-[44rem] px-4 py-6 md:px-8 md:py-10">
-            {messages.length === 0 ? (
+        <div className={`px-safe ${empty ? 'flex min-h-full flex-col justify-center' : ''}`}>
+          {empty ? (
+            <div className="w-full max-w-[640px] px-4 pt-4 pb-6 md:px-[30px] md:pt-0 md:pb-[30px]">
               <EmptyState
                 docsLoaded={docsLoaded}
                 readyCount={readyCount}
@@ -351,82 +290,106 @@ export default function Chat({
                 sampleNames={sampleNames}
                 onOpenDocs={onOpenDocs}
                 onRefreshDocs={onRefreshDocs}
-                onPick={ask}
+                onPick={pick}
               />
-            ) : (
-              <ol className="flex flex-col gap-8">
-                {messages.map((message, i) => {
-                  if (message.role === 'user') {
-                    return (
-                      <li key={message.id}>
-                        <h2 className="border-l-2 border-accent pl-3 text-[17px] font-semibold leading-snug text-ink whitespace-pre-wrap break-words">
-                          <span className="sr-only">Question: </span>
-                          {textOf(message)}
-                        </h2>
-                      </li>
-                    )
-                  }
-                  if (message.role !== 'assistant') return null
-                  const text = textOf(message)
-                  const active = busy && i === messages.length - 1
-                  if (text.trim() === '') {
-                    // the pending row below covers the active one
-                    if (active || (error && i === messages.length - 1)) return null
-                    return (
-                      <li key={message.id} className="-mt-4 text-sm text-ink-3">
-                        Stopped before an answer was written.
-                      </li>
-                    )
-                  }
+            </div>
+          ) : (
+            <ol className="flex flex-col gap-3 px-4 pt-2 pb-4 md:px-[30px] md:pt-0.5">
+              {messages.map((message, i) => {
+                if (message.role === 'user') {
                   return (
-                    <li key={message.id} className="-mt-4">
-                      <AnswerText
-                        text={text}
-                        sources={isNotFound(text) ? [] : sourcesOf(message)}
-                        streaming={active}
-                        isRemoved={(s) => docIds !== null && !docIds.has(s.documentId)}
-                        onCite={onCite}
-                      />
+                    <li key={message.id} className="flex justify-end">
+                      <h2 className="max-w-[88%] rounded-bubble rounded-br-[6px] bg-warm px-[18px] py-[11px] text-lead leading-[1.45] font-normal break-words whitespace-pre-wrap text-pretty md:max-w-[94%]">
+                        <span className="sr-only">Question: </span>
+                        {textOf(message)}
+                      </h2>
                     </li>
                   )
-                })}
+                }
+                if (message.role !== 'assistant') return null
+                const text = textOf(message)
+                const isLast = i === messages.length - 1
+                const active = streamBusy && isLast
+                if (text.trim() === '') {
+                  // the pending row below covers the active one
+                  if (active || (error && isLast)) return null
+                  return (
+                    <li key={message.id} className="mb-1 text-ui text-ink-subtle">
+                      Stopped before an answer was written.
+                    </li>
+                  )
+                }
+                return (
+                  <li key={message.id} className="flex animate-veil-in flex-col max-md:mb-1">
+                    <AnswerText
+                      text={text}
+                      sources={isNotFound(text) ? [] : sourcesOf(message)}
+                      streaming={active}
+                      isRemoved={(s) => docIds !== null && !docIds.has(s.documentId)}
+                      isActive={(s) =>
+                        activeCite !== null &&
+                        citedIn === message.id &&
+                        s.n === activeCite.n &&
+                        s.chunkId === activeCite.chunkId
+                      }
+                      onCite={(source, claim) => {
+                        setCitedIn(message.id)
+                        onOpenCitation({ source, claim })
+                      }}
+                    />
+                    {active && stopButton}
+                  </li>
+                )
+              })}
 
-                {waiting && (
-                  <li className="-mt-4 flex items-center gap-2.5 text-[15px] text-ink-3">
-                    <svg aria-hidden="true" viewBox="0 0 16 16" className="spinner size-4 text-accent" fill="none">
-                      <circle cx="8" cy="8" r="6" stroke="currentColor" strokeOpacity="0.25" strokeWidth="2" />
-                      <path d="M14 8a6 6 0 00-6-6" stroke="currentColor" strokeWidth="2" strokeLinecap="round" />
-                    </svg>
+              {waiting && (
+                <li className="mb-1 flex flex-col">
+                  <p className="flex items-center gap-2.5 text-lead text-ink-muted">
+                    <span
+                      aria-hidden="true"
+                      className="size-4 animate-ring rounded-full border-2 border-accent-soft border-t-accent"
+                    />
                     Searching your documents…
-                  </li>
-                )}
+                  </p>
+                  {streamBusy && stopButton}
+                </li>
+              )}
 
-                {error && !busy && (
-                  <li className="-mt-4">
-                    <div role="alert" className="rounded-md border border-danger/30 bg-danger-tint px-4 py-3">
-                      <p className="text-[15px] text-danger">{friendlyError(error)}</p>
-                      <div className="mt-1 flex gap-4">
-                        <button
-                          type="button"
-                          onClick={retry}
-                          className="inline-flex min-h-11 items-center text-sm font-semibold text-danger underline underline-offset-4"
-                        >
-                          Retry
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => clearError()}
-                          className="inline-flex min-h-11 items-center text-sm font-medium text-ink-2 underline underline-offset-4"
-                        >
-                          Dismiss
-                        </button>
-                      </div>
-                    </div>
-                  </li>
-                )}
-              </ol>
-            )}
-          </div>
+              {error && !busy && (
+                <li className="mb-1">
+                  <div
+                    role="alert"
+                    className="flex max-w-[62ch] flex-wrap items-center gap-x-3 gap-y-2 rounded-card bg-danger-wash py-2.5 pr-2.5 pl-4"
+                  >
+                    <AlertIcon className="shrink-0 text-danger" />
+                    <p className="min-w-0 flex-[1_1_220px] text-ui leading-[1.4] text-danger">{friendlyError(error)}</p>
+                    <span className="flex gap-2 max-md:ml-[30px]">
+                      <Button variant="soft" size="sm" onClick={retry}>
+                        Retry
+                      </Button>
+                      <Button variant="outline" size="sm" onClick={() => clearError()}>
+                        Dismiss
+                      </Button>
+                    </span>
+                  </div>
+                </li>
+              )}
+
+              {questionCount >= LONG_CHAT && (
+                // plain text, not a live region: it sits here for good and shouldn't be read out again and again
+                <li className="mt-1 flex flex-wrap items-center gap-3 rounded-card bg-warm px-3.5 py-3 text-ui leading-[1.4] text-ink-warm md:py-[9px] md:pr-2.5 md:pl-4">
+                  <ClockIcon className="shrink-0 text-ink-warm-muted" />
+                  <p className="min-w-0 flex-[1_1_220px]">
+                    This conversation is getting long, which makes each question slower and more
+                    expensive. Starting a new chat will be faster.
+                  </p>
+                  <Button variant="soft" size="sm" onClick={onNewChat} className="max-md:ml-[30px]">
+                    Start a new chat
+                  </Button>
+                </li>
+              )}
+            </ol>
+          )}
         </div>
       </div>
 
@@ -434,18 +397,16 @@ export default function Chat({
         {srStatus}
       </p>
 
-      <div className="pb-safe shrink-0 border-t border-line bg-surface">
+      <div className="pb-safe shrink-0">
         <div className="px-safe">
-          <div className="relative mx-auto w-full max-w-[44rem] px-3 py-2.5 md:px-8 md:py-4">
-            {!atBottom && messages.length > 0 && (
+          <div className="relative px-3 pt-1 pb-3 md:px-[30px]">
+            {!atBottom && !empty && (
               <button
                 type="button"
                 onClick={toBottom}
-                className="absolute -top-14 left-1/2 inline-flex min-h-11 -translate-x-1/2 items-center gap-1.5 rounded-full border border-line-strong bg-surface px-4 text-sm font-medium text-ink shadow-[0_4px_14px_-6px_rgba(21,33,43,0.4)]"
+                className="absolute -top-12 left-1/2 inline-flex h-11 -translate-x-1/2 items-center gap-1.5 rounded-full bg-surface-raised pr-4 pl-3 text-ui font-semibold shadow-float ring-[1.5px] ring-accent-line transition-colors duration-150 hover:bg-canvas md:-top-11 md:h-[34px]"
               >
-                <svg aria-hidden="true" viewBox="0 0 16 16" className="size-3.5" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round">
-                  <path d="M8 3v10M4 9l4 4 4-4" />
-                </svg>
+                <DownIcon className="size-4 text-accent" />
                 Latest
               </button>
             )}
@@ -455,7 +416,7 @@ export default function Chat({
                 e.preventDefault()
                 ask(input)
               }}
-              className="flex items-end gap-2"
+              className="flex items-end gap-2.5 rounded-field border-[1.5px] border-transparent bg-canvas py-2 pr-2 pl-5 transition-colors duration-150 focus-within:border-accent focus-within:bg-surface"
             >
               <label htmlFor="question" className="sr-only">
                 Ask a question about your documents
@@ -474,41 +435,30 @@ export default function Chat({
                   }
                 }}
                 placeholder={hasDocs || !docsLoaded ? 'Ask about your documents' : 'Upload a PDF to ask a question'}
-                aria-describedby={hint ? 'question-hint' : undefined}
+                aria-describedby="question-hint"
                 enterKeyHint="send"
-                // 16px keeps iOS from zooming the page on focus
-                className="min-h-11 min-w-0 flex-1 resize-none rounded-md border border-line-strong bg-surface px-3 py-2.5 text-base leading-6 text-ink placeholder:text-ink-3 focus:border-accent focus:outline-2 focus:outline-offset-0 focus:outline-accent"
+                // 16px keeps iOS from zooming the page on focus. the field's border is the focus ring
+                className="scroll-soft min-h-12 min-w-0 flex-1 resize-none bg-transparent py-3 text-read leading-6 outline-none! placeholder:text-ink-subtle md:min-h-11 md:py-2.5"
               />
-              {/* keyed so the click that stops can't land on a reused node that's now the submit button */}
-              {busy ? (
-                <button
-                  key="stop"
-                  type="button"
-                  onClick={() => void stopAnswer()}
-                  className="inline-flex min-h-11 shrink-0 items-center gap-2 rounded-md border border-line-strong bg-surface px-4 text-[15px] font-medium text-ink hover:bg-paper active:bg-well"
-                >
-                  <span aria-hidden="true" className="size-2.5 rounded-[2px] bg-ink" />
-                  Stop
-                </button>
-              ) : (
-                <button
-                  key="ask"
-                  type="submit"
-                  disabled={!canSend}
-                  className="inline-flex min-h-11 shrink-0 items-center rounded-md bg-accent px-4 text-[15px] font-medium text-white transition-colors hover:bg-accent-strong active:bg-accent-strong disabled:bg-well disabled:text-ink-3"
-                >
-                  Ask
-                </button>
-              )}
+              <button
+                type="submit"
+                disabled={!canSend}
+                aria-label="Send question"
+                title="Send question"
+                className="grid size-12 shrink-0 place-items-center rounded-full bg-accent text-on-accent transition-[background-color,translate,scale] duration-150 ease-soft enabled:hover:-translate-y-px enabled:hover:bg-accent-strong enabled:active:translate-y-0 enabled:active:scale-95 disabled:opacity-40 md:size-11"
+              >
+                <SendIcon />
+              </button>
             </form>
 
-            {hint && (
-              <p id="question-hint" className="mt-2 text-[13px] leading-snug text-ink-2">
-                {hint}
-              </p>
-            )}
+            <p
+              id="question-hint"
+              className={`mt-1.5 ml-5 text-note leading-snug ${hint ? 'text-ink-muted' : 'text-ink-subtle max-md:hidden'}`}
+            >
+              {hint ?? 'Enter to send, Shift+Enter for a new line'}
+            </p>
             {input.length >= MAX_QUESTION && (
-              <p role="status" className="mt-2 text-[13px] text-ink-2">
+              <p role="status" className="mt-1 ml-5 text-note text-ink-muted">
                 Questions are limited to {MAX_QUESTION.toLocaleString('en-US')} characters.
               </p>
             )}
@@ -516,122 +466,5 @@ export default function Chat({
         </div>
       </div>
     </section>
-  )
-}
-
-function EmptyState({
-  docsLoaded,
-  readyCount,
-  processingCount,
-  sampleNames,
-  onOpenDocs,
-  onRefreshDocs,
-  onPick,
-}: {
-  docsLoaded: boolean
-  readyCount: number
-  processingCount: number
-  sampleNames: string[]
-  onOpenDocs: () => void
-  onRefreshDocs: () => void
-  onPick: (question: string) => void
-}) {
-  if (!docsLoaded) {
-    return (
-      <p role="status" className="text-[15px] text-ink-3">
-        Loading documents…
-      </p>
-    )
-  }
-
-  if (readyCount === 0 && processingCount > 0) {
-    return (
-      <div>
-        <h1 className="font-serif text-[26px] leading-tight text-ink md:text-[32px]">
-          Reading your documents
-        </h1>
-        <p className="mt-3 max-w-[34rem] text-[15px] leading-relaxed text-ink-2">
-          {processingCount === 1 ? 'One document is' : `${processingCount} documents are`} being
-          read and indexed. You can ask as soon as one is ready.
-        </p>
-        <button
-          type="button"
-          onClick={onRefreshDocs}
-          className="mt-4 inline-flex min-h-11 items-center rounded-md border border-line-strong bg-surface px-4 text-[15px] font-medium text-ink hover:bg-paper"
-        >
-          Check again
-        </button>
-      </div>
-    )
-  }
-
-  if (readyCount === 0) {
-    return (
-      <div>
-        <h1 className="font-serif text-[26px] leading-tight text-ink md:text-[32px]">
-          Start with a PDF
-        </h1>
-        <p className="mt-3 max-w-[34rem] text-[15px] leading-relaxed text-ink-2">
-          Upload a guideline, paper or report, then ask about it. Each answer
-          points to the page it came from, and says so when the documents
-          don&apos;t cover the question.
-        </p>
-        <p className="mt-2 max-w-[34rem] text-[15px] leading-relaxed text-ink-3">
-          Your uploads are private to this browser. Nobody else sees them or
-          gets answers from them.
-        </p>
-        <button
-          type="button"
-          onClick={onOpenDocs}
-          className="mt-5 inline-flex min-h-11 items-center rounded-md bg-accent px-4 text-[15px] font-medium text-white hover:bg-accent-strong md:hidden"
-        >
-          Upload PDFs
-        </button>
-      </div>
-    )
-  }
-
-  const sampleCount = sampleNames.length
-  const sampleStarters = SAMPLE_STARTERS.filter((s) => sampleNames.includes(s.file)).map((s) => s.q)
-  const starters = sampleStarters.length > 0 ? sampleStarters : STARTERS
-  const sampleNote =
-    sampleCount === 0
-      ? ''
-      : sampleCount === 1
-        ? 'One is a shared sample that everyone sees. '
-        : `${sampleCount < readyCount ? sampleCount : sampleCount === 2 ? 'Both' : 'All'} are shared samples that everyone sees. `
-
-  return (
-    <div>
-      <h1 className="font-serif text-[26px] leading-tight text-ink md:text-[32px]">
-        Ask about your documents
-      </h1>
-      <p className="mt-3 max-w-[34rem] text-[15px] leading-relaxed text-ink-2">
-        Answers use only the {readyCount === 1 ? 'PDF' : `${readyCount} PDFs`} in your list and
-        cite the page each claim came from. Open a citation to check it
-        against the original.
-      </p>
-      <p className="mt-2 max-w-[34rem] text-[15px] leading-relaxed text-ink-3">
-        {sampleNote}
-        Anything you upload is private to this browser.
-      </p>
-      <h2 className="mt-7 text-[13px] font-medium text-ink-3">Try a question</h2>
-      <ul className="mt-2 flex flex-col border-t border-line">
-        {starters.map((q) => (
-          <li key={q} className="border-b border-line">
-            <button
-              type="button"
-              onClick={() => onPick(q)}
-              className="group flex min-h-12 w-full items-center justify-between gap-3 py-2.5 text-left text-[15px] text-ink transition-colors hover:text-accent-strong"
-            >
-              <span>{q}</span>
-              <svg aria-hidden="true" viewBox="0 0 16 16" className="size-4 shrink-0 text-ink-3 transition-transform group-hover:translate-x-0.5 group-hover:text-accent" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
-                <path d="M3 8h10M9 4l4 4-4 4" />
-              </svg>
-            </button>
-          </li>
-        ))}
-      </ul>
-    </div>
   )
 }
