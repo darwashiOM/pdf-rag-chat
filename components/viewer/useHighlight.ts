@@ -30,10 +30,10 @@ function parse(body: unknown): Highlight | null {
   }
 }
 
-// Where the cited sentence sits on its page. null while loading, and for good if the lookup
-// fails: the page still opens, just without a highlight.
-export function useHighlight<T extends { cite?: Cite }>(target: T): Highlight | null {
-  const [got, setGot] = useState<{ target: T; data: Highlight } | null>(null)
+// Where the cited sentence sits on its page. hl is null while loading, and for good if the lookup
+// fails: the page still opens, just without a highlight. pending tells the two apart.
+export function useHighlight<T extends { cite?: Cite }>(target: T): { hl: Highlight | null; pending: boolean } {
+  const [got, setGot] = useState<{ target: T; data: Highlight | null } | null>(null)
 
   useEffect(() => {
     const cite = target.cite
@@ -49,12 +49,14 @@ export function useHighlight<T extends { cite?: Cite }>(target: T): Highlight | 
     })
       .then((res) => (res.ok ? res.json() : null))
       .then((body) => {
-        const data = parse(body)
-        if (data && !ctrl.signal.aborted) setGot({ target, data })
+        if (!ctrl.signal.aborted) setGot({ target, data: parse(body) })
       })
-      .catch(() => {})
+      .catch(() => {
+        if (!ctrl.signal.aborted) setGot({ target, data: null })
+      })
     return () => ctrl.abort()
   }, [target])
 
-  return got?.target === target ? got.data : null
+  const settled = got?.target === target
+  return { hl: settled ? got.data : null, pending: !settled && !!target.cite?.chunkId }
 }

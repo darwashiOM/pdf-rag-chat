@@ -9,6 +9,7 @@ import PdfViewer, { type ViewerTarget } from '@/components/PdfViewer'
 import Sidebar, { type SidebarView } from '@/components/Sidebar'
 import IconButton from '@/components/ui/IconButton'
 import { StatusPill } from '@/components/ui/Pill'
+import { Skeleton, SkeletonLine } from '@/components/ui/Skeleton'
 import type { ChatMessage, DocumentRow, Source } from '@/lib/types'
 
 function useMediaQuery(query: string): boolean {
@@ -39,6 +40,9 @@ async function loadDocs(): Promise<LoadResult> {
     return { error: offline ? "You're offline. Reconnect to load your documents." : fallback }
   }
 }
+
+// runs before first paint: tells the skeletons how many chats are coming back and whether the open one has messages
+const SKELETON_HINT = `try{var s=JSON.parse(localStorage.getItem('pdf-qa:conversations:v1')),l=s.list,a=l.find(function(c){return c.id===s.activeId})||l[0],r=document.currentScript.parentElement;r.style.setProperty('--sk-chats',Math.max(1,l.length));if(a&&a.messageCount>0)r.dataset.skChat='saved'}catch(e){}`
 
 function plural(n: number) {
   return `${n} ${n === 1 ? 'document' : 'documents'}`
@@ -238,14 +242,20 @@ export default function Home() {
           ? `Reading ${plural(processingCount)}…`
           : 'No documents yet'
   const title = activeChat?.title ?? DEFAULT_TITLE
+  // saved chats haven't been read yet (server render, hydration)
+  const hydrating = activeId === ''
+  const docsLoading = docs === null && !loadError
   const underlay = sheetModal || viewerModal
 
   return (
     <div
+      // the script below marks this div before React wakes up
+      suppressHydrationWarning
       className={`app-shell mx-auto flex max-w-[1440px] flex-col overflow-hidden bg-surface md:grid md:grid-cols-[264px_minmax(0,1fr)] md:grid-rows-1 md:gap-3.5 md:bg-transparent md:py-3.5 md:pr-3.5 md:pl-1.5 lg:grid-cols-[300px_minmax(0,1fr)] ${
         viewer ? 'xl:grid-cols-[300px_minmax(0,1fr)_clamp(380px,32vw,456px)]' : ''
       }`}
     >
+      <script dangerouslySetInnerHTML={{ __html: SKELETON_HINT }} />
       {/* the sidebar is 60-odd tab stops with a full chat list */}
       <a
         href="#question"
@@ -269,7 +279,7 @@ export default function Home() {
         onNewChat={newChat}
         onSelectChat={selectChat}
         onRemoveChat={removeChat}
-        docsNote={docs === null ? '' : `${readyCount} ready`}
+        docsNote={docs !== null ? `${readyCount} ready` : loadError ? '' : null}
       >
         <DocumentPanel
           docs={docs}
@@ -287,7 +297,8 @@ export default function Home() {
         <div className="mx-auto flex h-full w-full max-w-[800px] flex-col">
           <header className="pt-safe shrink-0">
             <div className="px-safe">
-              <div className="flex items-center gap-1 px-2.5 py-1.5 md:gap-3.5 md:px-[30px] md:pt-[18px] md:pb-3">
+              {/* min height = the status pill, so the row doesn't grow when it shows up */}
+              <div className="flex items-center gap-1 px-2.5 py-1.5 md:min-h-[60px] md:gap-3.5 md:px-[30px] md:pt-[18px] md:pb-3">
                 <IconButton
                   ref={chatsButtonRef}
                   label="Chats"
@@ -302,14 +313,37 @@ export default function Home() {
                 </IconButton>
                 <div className="min-w-0 flex-1 max-md:px-1">
                   <h1 className="truncate text-read leading-tight font-bold md:text-title md:tracking-[-0.012em]">
-                    {title}
+                    {hydrating ? (
+                      <>
+                        <span className="sr-only">{DEFAULT_TITLE}</span>
+                        <SkeletonLine width="w-[104px] [[data-sk-chat=saved]_&]:w-[min(100%,360px)]" />
+                      </>
+                    ) : (
+                      title
+                    )}
                   </h1>
-                  <p className="truncate text-note leading-tight text-ink-subtle md:hidden">{docsStatus}</p>
+                  <p className="truncate text-note leading-tight text-ink-subtle md:hidden">
+                    {docsLoading ? (
+                      <>
+                        <span className="sr-only">{docsStatus}</span>
+                        <SkeletonLine width="w-[112px]" />
+                      </>
+                    ) : (
+                      docsStatus
+                    )}
+                  </p>
                 </div>
-                {(activeChat?.messageCount ?? 0) > 0 && (
-                  <StatusPill ok={readyCount > 0} className="max-md:hidden">
-                    {docsStatus}
-                  </StatusPill>
+                {hydrating ? (
+                  <Skeleton className="hidden h-[30px] w-[154px] shrink-0 rounded-full md:[[data-sk-chat=saved]_&]:block" />
+                ) : (
+                  (activeChat?.messageCount ?? 0) > 0 &&
+                  (docsLoading ? (
+                    <Skeleton className="h-[30px] w-[154px] shrink-0 rounded-full max-md:hidden" />
+                  ) : (
+                    <StatusPill ok={readyCount > 0} className="max-md:hidden">
+                      {docsStatus}
+                    </StatusPill>
+                  ))
                 )}
                 <button
                   ref={docsButtonRef}

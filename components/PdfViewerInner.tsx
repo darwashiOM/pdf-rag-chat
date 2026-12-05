@@ -7,6 +7,7 @@ import 'react-pdf/dist/Page/TextLayer.css'
 import type { Rect } from '@/lib/types'
 import { AlertIcon } from './icons'
 import HighlightLayer from './viewer/HighlightLayer'
+import PageSkeleton from './viewer/PageSkeleton'
 
 // has to live in the same module as <Document>, see react-pdf README
 pdfjs.GlobalWorkerOptions.workerSrc = new URL(
@@ -52,15 +53,7 @@ export default function PdfViewerInner({ url, page, zoom, mark, onNumPages, onFa
     </div>
   )
 
-  // a blank sheet the size of a letter page, so the pane doesn't jump while pages swap
-  const loading = (
-    <div
-      role="status"
-      className="grid aspect-[8.5/11] w-full place-items-center rounded-page bg-surface-raised text-ui text-ink-subtle shadow-page"
-    >
-      Loading page…
-    </div>
-  )
+  const loading = <PageSkeleton />
 
   const pageWidth = width * zoom
 

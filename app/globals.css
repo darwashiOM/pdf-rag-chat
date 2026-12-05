@@ -19,7 +19,7 @@
   radius   rounded-pane 30 / field 28 / drop 22 / bubble 22 / card 18 / row 14 / tile 11 / page 6; pills are rounded-full
   shadow   shadow-lip (pill sitting on canvas) / shadow-page (pdf page) / shadow-float (overlay panes)
   motion   ease-soft; duration-150 for hover, duration-200 for panels
-           animate-ring / fill / caret / nudge / march / fall / glow / veil-in
+           animate-ring / fill / caret / nudge / march / fall / glow / veil-in / shimmer
   layout   app-shell, pt-safe / pb-safe / px-safe, scroll-soft
 */
 @theme static {
@@ -169,6 +169,17 @@
     60% {
       scale: 1.12;
       opacity: 1;
+    }
+  }
+
+  /* skeletons (ui/Skeleton): a light band crossing the bar */
+  --animate-shimmer: shimmer 1.7s ease-in-out infinite;
+  @keyframes shimmer {
+    from {
+      background-position: 100% 0;
+    }
+    to {
+      background-position: 0 0;
     }
   }
 }

@@ -128,5 +128,92 @@
     "mustNotInclude": ["500 mg"],
     "answerable": true,
     "note": "a follow-up must answer only itself, not the previous question again (500 mg belongs to the earlier answer)"
+    },
+  {
+    "question": "Summarize both documents in a few bullet points.",
+    "expectFile": "cdc-gonorrhea-treatment-2020.pdf",
+    "expectPages": [1, 2, 3, 4],
+    "mustInclude": [],
+    "mustNotInclude": ["length of stay", "critically ill"],
+    "answerable": true,
+    "note": "round-3 break: 6 of the 8 sources were reference-list pages, and the title of reference 17 (the VITdAL-ICU trial: 'hospital length of stay ... critically ill patients') was given as the COVIT-TRIAL's finding. Reference lists are now passed over and labelled"
+  },
+  {
+    "question": "Summarize the vitamin D trial paper.",
+    "expectFile": "vitamin-d-covid-trial.pdf",
+    "expectPages": [2, 3, 10, 11],
+    "mustInclude": ["14-day overall mortality"],
+    "mustNotInclude": ["balanced"],
+    "answerable": true,
+    "note": "Known miss. The primary outcome is 14-day overall mortality (aHR 0.39, P = 0.049). The model picks the 14-day COVID-19 mortality figures from 'Other clinical outcomes' on p. 12 (aHR 0.33, NNTB 18), calls them the primary outcome, and sometimes says baseline characteristics were balanced (p. 10 says they were not). Every number it gives is on the page it cites, so no guard catches it; a whole-paper summary from 8 passages is the weak spot"
+  },
+  {
+    "question": "How many patients in the standard-dose group were still at risk at day 14 in the survival curve?",
+    "expectFile": "vitamin-d-covid-trial.pdf",
+    "expectPages": [10],
+    "mustInclude": ["113"],
+    "mustNotInclude": ["120"],
+    "answerable": true,
+    "note": "Known miss. Fig 2's numbers-at-risk rows are OCR text with no column lines ('Standard-dose vitamin D 127 127 125 123 121 120 116 113'), and the model reads the wrong column (120). The number is on the cited page, so the figures guard can't tell. Asked as 'In Fig 2, what is the number at risk in the standard-dose vitamin D group at day 14?' it answers 113"
+  },
+  {
+    "question": "What was the median baseline 25(OH)D level in ng/mL?",
+    "expectFile": "vitamin-d-covid-trial.pdf",
+    "expectPages": [7],
+    "mustInclude": ["47.8"],
+    "mustNotInclude": ["19.1"],
+    "answerable": true,
+    "note": "round-3 break: the paper gives 47.8 nmol/L (Table 1) and the conversion factor (p. 8 footnote), not the converted value. The model divided for itself (19.17) and the figures guard then refused the whole answer. Now it is asked once more without the computed number"
+  },
+  {
+    "question": "How many participants in total had died by day 14?",
+    "expectFile": "vitamin-d-covid-trial.pdf",
+    "expectPages": [2, 10, 11],
+    "mustInclude": ["8", "14"],
+    "mustNotInclude": ["22"],
+    "answerable": true,
+    "note": "round-3 break: 22 is the model's own sum of 8 and 14, stated nowhere for day 14. It got through because another retrieved page (Table 1) happens to contain a 22. Figures are now checked against the pages each claim cites"
+  },
+  {
+    "question": "Are fluoroquinolones or cefixime still recommended for gonorrhea?",
+    "expectFile": "cdc-gonorrhea-treatment-2020.pdf",
+    "expectPages": [3, 4],
+    "mustInclude": ["fluoroquinolones", "alternative"],
+    "answerable": true,
+    "note": "round-3 break: the answer said only 'no longer recommended' and the marker for p. 3 was pruned because that chunk lacks '2012'. Cefixime 800 mg is still listed as an alternative when ceftriaxone is not available (p. 3 text, p. 4 box), so one of those pages must be cited"
+  },
+  {
+    "question": "Why would vitamin D help in COVID-19?",
+    "expectFile": "vitamin-d-covid-trial.pdf",
+    "expectPages": [3, 4, 14],
+    "mustInclude": ["renin"],
+    "answerable": true,
+    "strictPages": true,
+    "note": "round-3 break: the answer cited the reference list (p. 17) and lost its marker for p. 3, because the 19 in COVID-19 and the 2 in SARS-CoV-2 were read as figures. Only the pages that discuss the mechanism may be cited"
+  },
+  {
+    "question": "And if they're allergic to it?",
+    "history": ["What's the recommended treatment for uncomplicated gonorrhea?"],
+    "expectFile": "cdc-gonorrhea-treatment-2020.pdf",
+    "expectPages": [3, 4],
+    "mustInclude": ["gentamicin"],
+    "answerable": true,
+    "note": "round-3 break: the follow-up gave the allergy-assessment and specialist-consult lines but left out the regimen the document gives for cephalosporin allergy (gentamicin 240 mg IM plus azithromycin 2 g orally)"
+  },
+  {
+    "question": "What should a clinician do when cephalosporin treatment failure is suspected?",
+    "expectFile": "cdc-gonorrhea-treatment-2020.pdf",
+    "expectPages": [3, 4],
+    "mustInclude": ["culture", "24 hours"],
+    "answerable": true,
+    "note": "Known miss, comes and goes. The sentence runs over the p. 3 to p. 4 page break, so 'report the case to CDC ... within 24 hours' starts a different chunk from the steps before it and the model often stops at the break"
+  },
+  {
+    "question": "Does vitamin D speed up recovery from cough in COVID-19?",
+    "expectFile": "vitamin-d-covid-trial.pdf",
+    "expectPages": [12],
+    "mustInclude": ["Saudi"],
+    "answerable": true,
+    "note": "round-3 break: a flat 'Yes' with the right figures read as a COVIT-TRIAL finding. It is another group's trial in Saudi Arabia that the discussion cites, and the answer has to say so"
   }
 ]

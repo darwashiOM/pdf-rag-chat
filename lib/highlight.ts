@@ -166,6 +166,9 @@ export function pickSentences(
   return { indexes: best, confidence: score(...best) >= HIGH && wordHit ? 'high' : 'low' }
 }
 
+// a line that starts in the top or bottom strip of the page is a running head or footer
+const inMargin = (r: Rect) => r.y < 0.06 || r.y > 0.94
+
 // what the api sends back, minus the page. null = the document was indexed before positions were saved
 export function highlightFor(claim: string, sentences: Sentence[] | null): Omit<Highlight, 'page'> {
   if (!sentences?.length) return { rects: [], sentence: '', confidence: 'low', fallback: true }
@@ -173,7 +176,10 @@ export function highlightFor(claim: string, sentences: Sentence[] | null): Omit<
   const picked = indexes.map((i) => sentences[i])
   const rects = picked.flatMap((s) => s.rects)
   const sentence = [...new Set(picked.map((s) => s.text))].join(' ')
-  if (confidence === 'high' && rects.length) return { rects, sentence, confidence, fallback: false }
-  // not sure, or the sentence came from an image: mark the whole passage instead
-  return { rects: sentences.flatMap((s) => s.rects), sentence, confidence, fallback: true }
+  // low confidence still marks the one sentence: the closest match, and the ui says so
+  if (rects.length) return { rects, sentence, confidence, fallback: false }
+  // nothing matched, or the sentence came from an image: mark the passage, minus the page furniture
+  const all = sentences.flatMap((s) => s.rects)
+  const body = all.filter((r) => !inMargin(r))
+  return { rects: body.length ? body : all, sentence, confidence, fallback: true }
 }

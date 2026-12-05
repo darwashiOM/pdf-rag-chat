@@ -64,7 +64,8 @@ export type DocumentRow = {
   contentHash: string | null
 }
 
-export type ChatMessage = UIMessage<never, { sources: Source[] }>
+// final = the checked answer, sent only when it differs from the text that streamed
+export type ChatMessage = UIMessage<never, { sources: Source[]; final: { text: string } }>
 
 // message is safe to show to the user
 export class IngestError extends Error {

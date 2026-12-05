@@ -9,6 +9,7 @@ import { AlertIcon, DocIcon, TrashIcon, UploadIcon, XIcon } from './icons'
 import Button from './ui/Button'
 import IconButton from './ui/IconButton'
 import { Pill } from './ui/Pill'
+import { Skeleton, SkeletonLine, SkeletonStatus } from './ui/Skeleton'
 
 const MAX_BYTES = 25 * 1024 * 1024
 
@@ -448,9 +449,19 @@ export default function DocumentPanel({ docs, loadError, refresh, onOpenDoc }: P
         )}
 
         {docs === null && !loadError && (
-          <p role="status" className="px-2 py-4 text-ui text-ink-subtle">
-            Loading documents…
-          </p>
+          <>
+            <SkeletonStatus>Loading documents</SkeletonStatus>
+            {/* two rows, like the two samples a first visit gets */}
+            {['w-[62%]', 'w-[84%]'].map((w) => (
+              <div key={w} data-sk="doc-row" aria-hidden="true" className={ROW}>
+                <Skeleton tone="canvas" className="size-[38px] rounded-tile md:size-[34px]" />
+                <div className="min-w-0">
+                  <SkeletonLine tone="canvas" className={NAME} width={w} />
+                  <SkeletonLine tone="canvas" className="mt-px text-note leading-[18px]" width="w-[46%]" />
+                </div>
+              </div>
+            ))}
+          </>
         )}
 
         {empty && !loadError && (

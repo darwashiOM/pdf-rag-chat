@@ -111,12 +111,13 @@ export function pruneCitations(text: string, chunks: Shown[], userTexts: string[
   return out
     .map(({ claim, markers, cited }) => {
       const moved = cited.map((n) => (has(claim)(byN.get(n)!) ? n : (pageOf(n).find(has(claim))?.n ?? n)))
-      const now = [...new Set(moved)]
+      const now = moved.every((n, i) => n === cited[i]) ? cited : [...new Set(moved)].sort((a, b) => a - b)
       const backed = now.filter((n) => has(claim)(byN.get(n)!))
-      if (backed.length === 0 || (backed.length === now.length && now.join() === cited.join())) return claim + markers
+      if (backed.length === 0) return claim + markers
       const covered = words(backed.map((n) => byN.get(n)!.content).join(' '))
       const fresh = [...words(claim)].filter((w) => !covered.has(w))
       const keep = now.filter((n) => backed.includes(n) || fresh.some((w) => byN.get(n)!.content.toLowerCase().includes(w)))
+      if (keep.join() === cited.join()) return claim + markers
       return claim + markers.match(/^\s*/)![0] + keep.map((n) => `[${n}]`).join('')
     })
     .join('')

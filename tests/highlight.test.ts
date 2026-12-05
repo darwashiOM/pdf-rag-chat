@@ -215,6 +215,21 @@ describe('highlightFor', () => {
     expect(h.rects).toEqual([...sentences[0].rects, ...sentences[1].rects])
   })
 
+  it('marks only the closest sentence when it is not sure of it', () => {
+    const h = highlightFor('Patients should come back for a retest.', sentences)
+    expect(h).toEqual({ rects: sentences[1].rects, sentence: 'Retest after 3 months.', confidence: 'low', fallback: false })
+  })
+
+  it('leaves running heads and footers out of a whole-passage highlight', () => {
+    const at = (text: string, y: number): Sentence => ({ text, rects: [{ x: 0.1, y, w: 0.5, h: 0.012 }] })
+    const page = [at('PLOS MEDICINE | Vitamin D and COVID-19', 0.047), at('The dose is 500 mg once.', 0.3), at('PLOS Medicine | https://doi.org/x', 0.946)]
+    const h = highlightFor('Nothing to do with it.', page)
+    expect(h.fallback).toBe(true)
+    expect(h.rects).toEqual(page[1].rects)
+    // unless that is all there is
+    expect(highlightFor('Nothing to do with it.', [page[0]]).rects).toEqual(page[0].rects)
+  })
+
   it('falls back when the sentence was read off an image and has no boxes', () => {
     const withOcr = [...sentences, { text: 'Figure 2. Survival at day 28 was 85%.', rects: [] }]
     const h = highlightFor('Survival at day 28 was 85% [2].', withOcr)

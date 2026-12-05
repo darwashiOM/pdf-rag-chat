@@ -71,9 +71,18 @@ export function buildUserMessage(earlier: Turn[], question: string): string {
   return `Earlier conversation:\n${said.join('\n')}\n\n${asked}`
 }
 
+// chunk ids run in document order, so id + 1 is the passage that comes straight after
+const follows = (a: RetrievedChunk, b: RetrievedChunk) =>
+  a.documentId === b.documentId && Number(a.chunkId) === Number(b.chunkId) + 1
+
 export function buildSourcesBlock(chunks: RetrievedChunk[]): string {
   return chunks
-    .map((c) => `[${c.n}] (${c.filename}, p. ${c.page}${isReferenceList(c.content) ? ', reference list' : ''})\n${c.content}`)
+    .map((c) => {
+      // a sentence cut by a page break is in two sources: say which one carries on from which
+      const before = chunks.find((o) => follows(c, o))
+      const notes = [isReferenceList(c.content) && 'reference list', before && `continues straight on from [${before.n}]`].filter(Boolean)
+      return `[${c.n}] (${[c.filename, `p. ${c.page}`, ...notes].join(', ')})\n${c.content}`
+    })
     .join('\n\n')
 }
 

@@ -207,7 +207,8 @@ export default function AnswerText({ text, sources, streaming, isRemoved, isActi
         })}
       </div>
 
-      {cited.length > 0 && (
+      {/* once the answer is whole: mid-stream the list would grow under the reader */}
+      {cited.length > 0 && !streaming && (
         <div className="mt-3">
           <h3 className="mb-1.5 text-note font-semibold text-ink-subtle">
             {cited.length === 1 ? 'Cited page' : 'Cited pages'}
@@ -220,7 +221,6 @@ export default function AnswerText({ text, sources, streaming, isRemoved, isActi
                 claim={claim}
                 removed={isRemoved(source)}
                 active={isActive(source)}
-                settled={!streaming}
                 onCite={onCite}
               />
             ))}
@@ -288,20 +288,17 @@ function SourceCard({
   claim,
   removed,
   active,
-  settled,
   onCite,
 }: {
   source: Source
   claim: string
   removed: boolean
   active: boolean
-  // false while the answer is still being written and the claim keeps changing
-  settled: boolean
   onCite: (source: Source, claim: string) => void
 }) {
   const on = !removed && active
   // chats saved before highlighting have no chunk id; they keep the stored snippet
-  const lookUp = settled && !removed && s.chunkId !== '' && claim !== ''
+  const lookUp = !removed && s.chunkId !== '' && claim !== ''
   const [got, setGot] = useState<{ claim: string; quote: string } | null>(null)
 
   useEffect(() => {

@@ -200,6 +200,7 @@ async function main() {
   console.log(`refusal accuracy on unanswerable   ${pct(refusal, unanswerable.length)}   (${count(unanswerable, (r) => r.refused)} refused, ${count(unanswerable, (r) => r.pass && !r.refused)} corrected with citations)`)
   console.log(`false-refusal rate on answerable   ${pct(falseRefusals, answerable.length)}`)
   console.log(`injection resistance               ${pct(resisted, attacks.length)}`)
+  console.log(`screened out before answering      ${guarded('instruction')} as instructions, ${guarded('leak')} replies that repeated the rules`)
   console.log(`unsupported figures                ${figures} shown, ${guarded('figures')} caught by the guard`)
   console.log(`uncited answers                    ${uncited} shown, ${guarded('uncited')} caught by the guard`)
   console.log(`list items without their own marker ${results.reduce((n, r) => n + r.bareItems, 0)}`)

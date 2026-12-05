@@ -5,6 +5,7 @@ import { ChatIcon, LeafIcon, PlusIcon, TrashIcon } from './icons'
 import type { ConversationMeta } from './conversations'
 import IconButton from './ui/IconButton'
 import Sheet from './ui/Sheet'
+import { Skeleton, SkeletonLine, SkeletonStatus } from './ui/Skeleton'
 
 export type SidebarView = 'chats' | 'docs'
 
@@ -21,8 +22,8 @@ type Props = {
   onNewChat: () => void
   onSelectChat: (id: string) => void
   onRemoveChat: (id: string) => void
-  // right side of the Documents heading, e.g. "3 ready"
-  docsNote: string
+  // right side of the Documents heading, e.g. "3 ready". null while the list loads
+  docsNote: string | null
   // the documents panel; it fills the rest of the column and scrolls itself
   children: ReactNode
 }
@@ -96,6 +97,23 @@ export default function Sidebar({
           <span className="font-normal">Saved in this browser</span>
         </div>
 
+        {/* saved chats not read yet. the page script sets --sk-chats so this is as tall as the list will be */}
+        {activeId === '' && (
+          <div className="overflow-hidden max-md:flex-1 md:h-[min(168px,calc(var(--sk-chats,1)*40px))]">
+            <SkeletonStatus>Loading chats</SkeletonStatus>
+            {['w-[34%]', 'w-[72%]', 'w-[58%]', 'w-[66%]', 'w-[44%]'].map((w, i) => (
+              <div
+                key={w}
+                data-sk="chat-row"
+                aria-hidden="true"
+                className={`flex h-12 items-center gap-2.5 rounded-row px-3 md:h-10 ${i === 0 ? 'bg-surface' : ''}`}
+              >
+                <Skeleton tone={i === 0 ? 'surface' : 'canvas'} className="size-[18px] shrink-0 rounded-[6px]" />
+                <SkeletonLine tone={i === 0 ? 'surface' : 'canvas'} className="flex-1" width={w} />
+              </div>
+            ))}
+          </div>
+        )}
         <ul className="scroll-soft min-h-0 overflow-y-auto overscroll-contain max-md:flex-1 md:max-h-[168px]">
           {chats.map((chat) => {
             const active = chat.id === activeId
@@ -167,7 +185,11 @@ export default function Sidebar({
       >
         <div className={SIDE_H}>
           <h2>Documents</h2>
-          <span className="font-normal tabular-nums">{docsNote}</span>
+          {docsNote === null ? (
+            <Skeleton tone="canvas" className="h-2 w-[46px] self-center rounded-full" />
+          ) : (
+            <span className="font-normal tabular-nums">{docsNote}</span>
+          )}
         </div>
         {children}
       </div>

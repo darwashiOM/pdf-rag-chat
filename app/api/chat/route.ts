@@ -5,7 +5,7 @@ import {
   createUIMessageStreamResponse,
   safeValidateUIMessages,
 } from 'ai'
-import { answer } from '@/lib/rag'
+import { answerStream } from '@/lib/rag'
 import { getSessionId } from '@/lib/session'
 import type { ChatMessage } from '@/lib/types'
 
@@ -18,11 +18,12 @@ const MAX_BODY_BYTES = 1_000_000
 
 const bad = (error: string) => Response.json({ error }, { status: 400 })
 
-const textOf = (m: ChatMessage) =>
-  m.parts
-    .flatMap((p) => (p.type === 'text' ? [p.text] : []))
-    .join('')
-    .trim()
+// a corrected answer replaces the draft that was streamed, same rule as the client
+const textOf = (m: ChatMessage) => {
+  const final = m.parts.flatMap((p) => (p.type === 'data-final' && typeof p.data?.text === 'string' ? [p.data.text] : []))
+  const text = final.length ? final.at(-1)! : m.parts.flatMap((p) => (p.type === 'text' ? [p.text] : [])).join('')
+  return text.trim()
+}
 
 // what the user sees when something breaks mid-answer; details stay in the server log
 function userMessage(error: unknown): string {
@@ -88,15 +89,29 @@ export async function POST(req: Request) {
     onError: userMessage,
     async execute({ writer }) {
       // retrieval and the model run in here so their failures reach the client as a readable
-      // stream error. the answer comes back whole and already checked (see lib/rag.ts)
-      const { text, sources } = await answer(turns, sessionId, req.signal)
-
+      // stream error. the answer goes out as it's written and is checked at the end (lib/rag.ts)
       writer.write({ type: 'start' })
-      if (sources.length > 0) writer.write({ type: 'data-sources', data: sources })
-      writer.write({ type: 'text-start', id: 'answer' })
-      writer.write({ type: 'text-delta', id: 'answer', delta: text })
-      writer.write({ type: 'text-end', id: 'answer' })
-      writer.write({ type: 'finish' })
+      let open = false
+      try {
+        const { text, streamedText } = await answerStream(turns, sessionId, req.signal, {
+          onSources: (sources) => {
+            if (sources.length > 0) writer.write({ type: 'data-sources', data: sources })
+          },
+          onDelta: (delta) => {
+            if (!open) writer.write({ type: 'text-start', id: 'answer' })
+            open = true
+            writer.write({ type: 'text-delta', id: 'answer', delta })
+          },
+        })
+        writer.write({ type: 'text-end', id: 'answer' })
+        // the checks changed it: this is the answer, not what was streamed
+        if (text !== streamedText) writer.write({ type: 'data-final', data: { text } })
+        writer.write({ type: 'finish' })
+      } catch (error) {
+        // stop button: nobody is listening, and it isn't a failure
+        if (req.signal.aborted) return
+        throw error
+      }
     },
   })
 

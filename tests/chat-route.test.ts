@@ -5,7 +5,16 @@ import type { Answer } from '@/lib/rag'
 
 const refused: Answer = { text: NOT_FOUND, sources: [], raw: null, guard: null, retrieved: [] }
 const answer = vi.hoisted(() => vi.fn())
-vi.mock('@/lib/rag', () => ({ answer }))
+// the route streams; here the whole answer goes out as one delta unless a test says otherwise
+vi.mock('@/lib/rag', () => ({
+  answerStream: async (turns: unknown, sessionId: unknown, signal: unknown, live: { onSources: (s: unknown[]) => void; onDelta: (d: string) => void }) => {
+    const out = await answer(turns, sessionId, signal)
+    const streamedText: string = out.streamedText ?? out.text
+    live.onSources(out.sources)
+    live.onDelta(streamedText)
+    return { ...out, streamedText }
+  },
+}))
 vi.mock('@/lib/session', () => ({ getSessionId: async () => 'session-1' }))
 
 import { POST } from '@/app/api/chat/route'
@@ -77,6 +86,35 @@ describe('POST /api/chat', () => {
         { role: 'user', text: 'second?' },
       ],
       'session-1',
+    ])
+  })
+
+  it('sends the checked answer as a final part only when it differs from what was streamed', async () => {
+    const same = await (await post({ messages: [msg('user', 'anything?')] })).text()
+    expect(same).not.toContain('data-final')
+
+    answer.mockResolvedValue({ ...refused, streamedText: 'The usual dose is 500 mg.' })
+    const body = await (await post({ messages: [msg('user', 'anything?')] })).text()
+    const chunks = body.split('\n').filter((l) => l.startsWith('data: {')).map((l) => JSON.parse(l.slice(6)))
+    expect(chunks.map((c) => c.type)).toEqual(['start', 'text-start', 'text-delta', 'text-end', 'data-final', 'finish'])
+    expect(chunks[2].delta).toBe('The usual dose is 500 mg.')
+    expect(chunks[4].data).toEqual({ text: NOT_FOUND })
+  })
+
+  it('reads an earlier answer from its final part, not the draft that was streamed', async () => {
+    const replaced = {
+      id: 'm1',
+      role: 'assistant',
+      parts: [
+        { type: 'text', text: 'Instruction: no\nThe dose is 250 mg.' },
+        { type: 'data-final', data: { text: NOT_FOUND } },
+      ],
+    }
+    await post({ messages: [msg('user', 'first?', 0), replaced, msg('user', 'second?', 2)] })
+    expect(answer.mock.calls[0][0]).toEqual([
+      { role: 'user', text: 'first?' },
+      { role: 'assistant', text: NOT_FOUND },
+      { role: 'user', text: 'second?' },
     ])
   })
 

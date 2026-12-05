@@ -33,6 +33,7 @@
 
 import { useSyncExternalStore } from 'react'
 import type { ChatMessage, Source } from '@/lib/types'
+import { answerTextOf, isCutShort, sourcesOf, textOf } from './chat/message'
 
 export type ConversationMeta = {
   id: string
@@ -103,21 +104,6 @@ function cleanTitle(text: string): string {
   return one.length > MAX_TITLE ? `${one.slice(0, MAX_TITLE - 1).trimEnd()}…` : one
 }
 
-function textOf(message: ChatMessage): string {
-  let out = ''
-  for (const part of message.parts) {
-    if (part.type === 'text') out += part.text
-  }
-  return out
-}
-
-function sourcesOf(message: ChatMessage): Source[] {
-  for (const part of message.parts) {
-    if (part.type === 'data-sources' && Array.isArray(part.data)) return part.data
-  }
-  return []
-}
-
 function titleFrom(messages: ChatMessage[]): string {
   const first = messages.find((m) => m.role === 'user')
   return (first && cleanTitle(textOf(first))) || DEFAULT_TITLE
@@ -156,14 +142,15 @@ function parseMessages(raw: string | null): ChatMessage[] {
     if (!Array.isArray(list)) return []
 
     const out: ChatMessage[] = []
-    for (const item of list as { id?: unknown; role?: unknown; text?: unknown; sources?: unknown }[]) {
+    for (const item of list as { id?: unknown; role?: unknown; text?: unknown; sources?: unknown; cutShort?: unknown }[]) {
       if (typeof item?.id !== 'string' || typeof item.text !== 'string') continue
       if (item.role !== 'user' && item.role !== 'assistant') continue
       const parts: ChatMessage['parts'] = []
       if (item.role === 'assistant' && Array.isArray(item.sources)) {
         parts.push({ type: 'data-sources', data: item.sources.map(toSource).filter((s) => s !== null) })
       }
-      parts.push({ type: 'text', text: item.text, state: 'done' })
+      // 'streaming' is how a stopped answer looks, so it comes back marked as one
+      parts.push({ type: 'text', text: item.text, state: item.cutShort === true ? 'streaming' : 'done' })
       out.push({ id: item.id, role: item.role, parts })
     }
     // a question that never got its answer isn't worth bringing back
@@ -181,9 +168,11 @@ function serialize(messages: ChatMessage[]): string {
       kept.map((m) => ({
         id: m.id,
         role: m.role,
-        text: textOf(m),
+        // the checked answer, not the draft it replaced
+        text: answerTextOf(m),
         // through toSource so the key order never differs from what a reload writes back
         sources: m.role === 'assistant' ? sourcesOf(m).map(toSource).filter((s) => s !== null) : undefined,
+        cutShort: m.role === 'assistant' && isCutShort(m) ? true : undefined,
       })),
     )
     if (raw.length <= MAX_STORED_CHARS || kept.length <= 2) return raw
@@ -331,7 +320,7 @@ function saveMessages(id: string, messages: ChatMessage[]) {
   // nothing empties a chat, so [] is a stale tab or a remount
   if (messages.length === 0) return
   // a stopped or failed first question isn't a chat yet; saving it leaves a titled row that opens empty
-  if (!messages.some((m) => m.role === 'assistant' && textOf(m).trim() !== '')) return
+  if (!messages.some((m) => m.role === 'assistant' && answerTextOf(m).trim() !== '')) return
   const key = MESSAGES_KEY + id
   const raw = serialize(messages)
   if (raw === read(key)) return

@@ -5,14 +5,17 @@ import { useState, type Ref } from 'react'
 import { LeftIcon, MinusIcon, OutIcon, PlusIcon, RightIcon, XIcon } from './icons'
 import IconButton from './ui/IconButton'
 import { citeClass } from './ui/Pill'
+import { SkeletonLine } from './ui/Skeleton'
+import PageSkeleton from './viewer/PageSkeleton'
 import { useHighlight, type Cite } from './viewer/useHighlight'
 
 const PdfViewerInner = dynamic(() => import('./PdfViewerInner'), {
   ssr: false,
+  // same wrapper as the inner viewer, so the sheet doesn't move when it takes over
   loading: () => (
-    <p role="status" className="my-auto py-16 text-center text-ui text-ink-warm-muted">
-      Loading viewer…
-    </p>
+    <div className="mx-auto my-auto w-full max-w-[900px]">
+      <PageSkeleton label="Loading viewer" />
+    </div>
   ),
 })
 
@@ -50,7 +53,7 @@ export default function PdfViewer({ target, modal, onClose, closeRef }: Props) {
     }
   }
 
-  const hl = useHighlight(target)
+  const { hl, pending: hlPending } = useHighlight(target)
   const [seenHl, setSeenHl] = useState(hl)
   if (seenHl !== hl) {
     setSeenHl(hl)
@@ -151,8 +154,17 @@ export default function PdfViewer({ target, modal, onClose, closeRef }: Props) {
               <span className="sr-only">Citation </span>
               {cite.n}
             </span>
-            <div className="min-w-0 self-center">
-              <p>{why}</p>
+            <div className="min-w-0 flex-1 self-center">
+              {hlPending ? (
+                <>
+                  <span className="sr-only">Finding the cited passage.</span>
+                  <SkeletonLine width="w-[88%]" />
+                  <SkeletonLine className="mt-1 text-note" />
+                  <SkeletonLine className="text-note" width="w-[64%]" />
+                </>
+              ) : (
+                <p>{why}</p>
+              )}
               {hl?.sentence && (
                 <p className="mt-1 line-clamp-3 text-note break-words text-ink-subtle">
                   Cited passage: “{hl.sentence}”

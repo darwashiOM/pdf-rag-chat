@@ -3,10 +3,12 @@
 import { useChat } from '@ai-sdk/react'
 import { DefaultChatTransport, generateId } from 'ai'
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { isNotFound } from '@/lib/citations'
+import { isNotFound, stripCitations } from '@/lib/citations'
 import type { ChatMessage, Source } from '@/lib/types'
 import AnswerText from './AnswerText'
+import { ChatHydrating, EmptySkeleton, PendingSkeleton } from './chat/ChatSkeleton'
 import EmptyState from './chat/EmptyState'
+import { answerTextOf, isCutShort, sourcesOf, textOf, wasReplaced, withoutLooseEnd } from './chat/message'
 import { useStarterAnswers } from './chat/starters'
 import { AlertIcon, ClockIcon, DownIcon, SendIcon } from './icons'
 import Button from './ui/Button'
@@ -17,21 +19,6 @@ const LONG_CHAT = 10
 const REVEAL_MS = 320
 
 const MAX_QUESTION = 2000
-
-function textOf(message: ChatMessage): string {
-  let out = ''
-  for (const part of message.parts) {
-    if (part.type === 'text') out += part.text
-  }
-  return out
-}
-
-function sourcesOf(message: ChatMessage): Source[] {
-  for (const part of message.parts) {
-    if (part.type === 'data-sources' && Array.isArray(part.data)) return part.data
-  }
-  return []
-}
 
 // error.message is either our stream error text, a JSON { error } body, or something raw
 function friendlyError(error: Error): string {
@@ -112,7 +99,7 @@ export default function Chat({
   const canSend = hasDocs && !busy && input.trim().length > 0
 
   const last = messages[messages.length - 1]
-  const lastText = last?.role === 'assistant' ? textOf(last) : ''
+  const lastText = last?.role === 'assistant' ? answerTextOf(last) : ''
   const waiting = busy && lastText.trim() === ''
   const questionCount = messages.filter((m) => m.role === 'user').length
 
@@ -234,7 +221,7 @@ export default function Chat({
   // nothing was written, so hand the question back instead of leaving it orphaned
   function takeBack() {
     const at = messages.findLastIndex((m) => m.role === 'user')
-    if (at < 0 || messages.slice(at + 1).some((m) => textOf(m).trim() !== '')) return
+    if (at < 0 || messages.slice(at + 1).some((m) => answerTextOf(m).trim() !== '')) return
     if (!input.trim()) setInput(textOf(messages[at]))
     setMessages(messages.slice(0, at))
     inputRef.current?.focus()
@@ -258,7 +245,9 @@ export default function Chat({
       : error
         ? friendlyError(error)
         : last?.role === 'assistant' && status === 'ready'
-          ? `Answer: ${lastText.replace(/\s*\[[\d,\s]+\]/g, '')}`
+          ? `${isCutShort(last) ? 'Answer, stopped early' : 'Answer'}: ${stripCitations(
+              isCutShort(last) ? withoutLooseEnd(lastText) : lastText,
+            ).replace(/\*\*/g, '')}`
           : ''
 
   let hint: React.ReactNode = null
@@ -314,18 +303,24 @@ export default function Chat({
         className="scroll-soft relative min-h-0 flex-1 overflow-y-auto overscroll-contain"
       >
         <div className={`px-safe ${empty ? 'flex min-h-full flex-col justify-center' : ''}`}>
-          {empty ? (
+          {conversationId === '' ? (
+            <ChatHydrating />
+          ) : empty ? (
             <div className="w-full max-w-[640px] px-4 pt-4 pb-6 md:px-[30px] md:pt-0 md:pb-[30px]">
-              <EmptyState
-                docsLoaded={docsLoaded}
-                loadError={loadError}
-                readyCount={readyCount}
-                processingCount={processingCount}
-                sampleNames={sampleNames}
-                onOpenDocs={onOpenDocs}
-                onRefreshDocs={onRefreshDocs}
-                onPick={pick}
-              />
+              {!docsLoaded && !loadError ? (
+                <EmptySkeleton />
+              ) : (
+                <EmptyState
+                  docsLoaded={docsLoaded}
+                  loadError={loadError}
+                  readyCount={readyCount}
+                  processingCount={processingCount}
+                  sampleNames={sampleNames}
+                  onOpenDocs={onOpenDocs}
+                  onRefreshDocs={onRefreshDocs}
+                  onPick={pick}
+                />
+              )}
             </div>
           ) : (
             <ol className="flex flex-col gap-3 px-4 pt-2 pb-4 md:px-[30px] md:pt-0.5">
@@ -341,12 +336,17 @@ export default function Chat({
                   )
                 }
                 if (message.role !== 'assistant') return null
-                const text = textOf(message)
                 const isLast = i === messages.length - 1
-                const active = streamBusy && isLast
+                const live = streamBusy && isLast
+                // the checked answer has landed, so nothing more is coming even if the stream hasn't closed
+                const replaced = wasReplaced(message)
+                const active = live && !replaced
+                const cutShort = !live && isCutShort(message)
+                const whole = answerTextOf(message)
+                const text = active || cutShort ? withoutLooseEnd(whole) : whole
                 if (text.trim() === '') {
                   // the pending row below covers the active one
-                  if (active || (error && isLast)) return null
+                  if (live || (error && isLast)) return null
                   return (
                     <li key={message.id} className="mb-1 text-ui text-ink-subtle">
                       Stopped before an answer was written.
@@ -354,7 +354,12 @@ export default function Chat({
                   )
                 }
                 return (
-                  <li key={message.id} className="flex animate-veil-in flex-col max-md:mb-1">
+                  // the new key replays the fade when a refusal takes the draft's place. a pruned
+                  // marker or two just settles in
+                  <li
+                    key={replaced && isNotFound(whole) ? `${message.id}:final` : message.id}
+                    className="flex animate-veil-in flex-col max-md:mb-1"
+                  >
                     <AnswerText
                       text={text}
                       sources={isNotFound(text) ? [] : sourcesOf(message)}
@@ -371,20 +376,17 @@ export default function Chat({
                         onOpenCitation({ source, claim })
                       }}
                     />
-                    {active && stopButton}
+                    {live && stopButton}
+                    {cutShort && (
+                      <p className="mt-1 text-ui text-ink-subtle">Stopped early, so this answer is incomplete.</p>
+                    )}
                   </li>
                 )
               })}
 
               {waiting && (
                 <li className="mb-1 flex flex-col">
-                  <p className="flex items-center gap-2.5 text-lead text-ink-muted">
-                    <span
-                      aria-hidden="true"
-                      className="size-4 animate-ring rounded-full border-2 border-accent-soft border-t-accent"
-                    />
-                    Searching your documents…
-                  </p>
+                  <PendingSkeleton />
                   {streamBusy && stopButton}
                 </li>
               )}

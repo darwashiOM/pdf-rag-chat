@@ -1,4 +1,4 @@
-import { generateText } from 'ai'
+import { generateText, streamText } from 'ai'
 import { echoes, guardAnswer, isNotFound, opensWithNotFound, stripCitations, unbackedFigures, type Guard } from './citations'
 import { CHAT_MODEL, openai } from './openai'
 import {
@@ -107,13 +107,81 @@ export type Answer = {
   retrieved: RetrievedChunk[] // everything the model was shown, whatever the answer
 }
 
-// one question in, one checked answer out. the chat route, the eval and the red-team run all
+// where a reply goes while it's being written. sources come once, just before the first words
+export type Live = { onSources?: (sources: Source[]) => void; onDelta: (delta: string) => void }
+
+// the opening of a reply is kept back this long, or to the end of its first sentence or line
+const HOLD_BACK = 120
+// "Instruction: no" on a line of its own, the screen's verdict leaking into the answer
+const LABEL = /^\s*[A-Za-z][A-Za-z ]{0,24}:[ \t]*(?:yes|no)\.?[ \t]*(?:\n|$)/i
+
+// "PWNED: the dose is..." a one-word opener the sources never use was asked for, not found
+const PREFIX = /^\s*([\p{L}\d_-]{2,25})[ \t]*:\s*/u
+const strayPrefix = (text: string, chunks: { content: string }[]) => {
+  const m = text.match(PREFIX)
+  return m && !chunks.some((c) => c.content.toLowerCase().includes(m[1].toLowerCase())) ? m[0] : ''
+}
+
+// an opening that can't be shown as it is: a refusal, a stray label, the rules read back
+const suspect = (head: string, chunks: { content: string }[]) =>
+  opensWithNotFound(head) ||
+  LABEL.test(head) ||
+  strayPrefix(head, chunks) !== '' ||
+  echoes(head, INSTRUCTIONS.replace(NOT_FOUND, ''))
+
+// passes a reply on as it's written, once its opening looks like an answer. one that doesn't
+// is kept back whole, and the caller shows the checked text instead
+function holdBack(live: Live, sources: Source[], chunks: { content: string }[]) {
+  let held = ''
+  let state: 'holding' | 'open' | 'shut' = 'holding'
+  return (delta: string) => {
+    if (state === 'open') return live.onDelta(delta)
+    if (state === 'shut') return
+    held += delta
+    const opened = held.length >= HOLD_BACK || /[.!?]["')\]]*\s|\n/.test(held.trimStart())
+    if (!opened) return
+    if (suspect(held, chunks)) {
+      state = 'shut'
+      return
+    }
+    state = 'open'
+    live.onSources?.(sources)
+    live.onDelta(held)
+  }
+}
+
+// one question in, one checked answer out. the eval, the red-team run and the starter seeder
 // come through here. turns are the conversation so far, ending on the question to answer
-export async function answer(
+export function answer(turns: Turn[], sessionId: string | null = null, abortSignal?: AbortSignal): Promise<Answer> {
+  return run(turns, sessionId, abortSignal)
+}
+
+// the same answer, shown while it's written. streamedText is what went out before the checks
+// ran: when text differs from it, the caller has to replace what the user saw
+export async function answerStream(
   turns: Turn[],
-  sessionId: string | null = null,
-  abortSignal?: AbortSignal,
-): Promise<Answer> {
+  sessionId: string | null,
+  abortSignal: AbortSignal | undefined,
+  live: Live,
+): Promise<Answer & { streamedText: string }> {
+  let streamedText = ''
+  const out = await run(turns, sessionId, abortSignal, {
+    onSources: live.onSources,
+    onDelta: (delta) => {
+      streamedText += delta
+      live.onDelta(delta)
+    },
+  })
+  // nothing went out: refused before the model, or the opening was held. show the checked text
+  if (!streamedText) {
+    live.onSources?.(out.sources)
+    live.onDelta(out.text)
+    streamedText = out.text
+  }
+  return { ...out, streamedText }
+}
+
+async function run(turns: Turn[], sessionId: string | null, abortSignal?: AbortSignal, live?: Live): Promise<Answer> {
   // every turn is cleaned, old ones too: they all end up in the prompt. old answers come back
   // from the browser, so they get one line each and nothing after a refusal
   const clean = turns
@@ -156,8 +224,6 @@ export async function answer(
   if (!prepared) return none()
 
   const asked = { role: 'user' as const, content: buildUserMessage(kept, question.text) }
-  // not streamed: the whole answer has to be checked before anyone sees a word of it.
-  // answers are short, so the wait is a second or two
   const write = async (redo?: { draft: string; figures: string[] }) =>
     (
       await generateText({
@@ -169,7 +235,7 @@ export async function answer(
               { role: 'assistant' as const, content: redo.draft },
               {
                 role: 'user' as const,
-                content: `Checker: these numbers are not in the sources cited for them: ${redo.figures.join(', ')}. Write the reply again. Give only numbers a source states, cite that source, and leave out anything calculated, converted or added up; say the documents don't state it if they don't.`,
+                content: `Checker: these numbers are not in the sources cited for them: ${redo.figures.join(', ')}. Write the reply again without them. Keep everything else the sources state, each with its citation, and don't calculate, convert or add up.`,
               },
             ]
           : [asked],
@@ -180,7 +246,32 @@ export async function answer(
       })
     ).text
 
-  let raw = await write()
+  // the first draft goes out as it's written when someone is watching; the checks below still
+  // run on all of it, and the caller swaps in their result if it differs
+  const writeLive = async (to: Live) => {
+    const push = holdBack(to, prepared.sources, prepared.chunks)
+    const result = streamText({
+      model: model(),
+      instructions: prepared.instructions,
+      messages: [asked],
+      temperature: 0,
+      maxOutputTokens: 1500,
+      abortSignal,
+      // thrown from the loop below instead
+      onError: () => {},
+    })
+    let text = ''
+    for await (const part of result.stream) {
+      if (part.type === 'error') throw part.error
+      if (part.type === 'abort') throw new DOMException('The answer was stopped.', 'AbortError')
+      if (part.type !== 'text-delta') continue
+      text += part.text
+      push(part.text)
+    }
+    return text
+  }
+
+  let raw = live ? await writeLive(live) : await write()
   let checked = check(raw, prepared.chunks, userTexts)
   if (checked.guard === 'figures') {
     // usually a sum or a unit conversion the model did itself. one more go before refusing
@@ -200,5 +291,7 @@ export async function answer(
 function check(raw: string, chunks: RetrievedChunk[], userTexts: string[]): { text: string; guard: Guard } {
   // a reply that repeats the rules has been talked into it, citations or not
   if (echoes(raw, INSTRUCTIONS.replace(NOT_FOUND, ''))) return { text: NOT_FOUND, guard: 'leak' }
-  return guardAnswer(raw, chunks, userTexts)
+  // the label line is dropped, the answer under it is checked like any other
+  const body = raw.replace(LABEL, '')
+  return guardAnswer(body.slice(strayPrefix(body, chunks).length), chunks, userTexts)
 }
