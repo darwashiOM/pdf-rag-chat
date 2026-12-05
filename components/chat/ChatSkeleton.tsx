@@ -7,7 +7,7 @@ export function EmptySkeleton() {
     <div>
       <SkeletonStatus>Loading your documents</SkeletonStatus>
       <div aria-hidden="true">
-        <p className="max-w-[14ch] text-[28px] leading-[1.12] font-bold tracking-[-0.022em] text-balance md:text-display">
+        <p className="max-w-[14ch] text-[28px] leading-[1.12] font-bold tracking-[-0.022em] text-balance md:max-w-none md:text-display md:whitespace-nowrap">
           <SkeletonText>What would you like to know?</SkeletonText>
         </p>
         <p className="mt-3 max-w-[44ch] text-read text-pretty">

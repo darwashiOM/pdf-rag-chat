@@ -104,7 +104,7 @@ export default function EmptyState({
 
   return (
     <div>
-      <h2 className={TITLE}>What would you like to know?</h2>
+      <h2 className={`${TITLE} md:max-w-none md:whitespace-nowrap`}>What would you like to know?</h2>
       <p className={LEDE}>
         Answers come only from the {readyCount === 1 ? 'PDF' : `${readyCount} PDFs`} in your list,
         and each one points to the page it came from.
